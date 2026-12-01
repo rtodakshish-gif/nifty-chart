@@ -2805,6 +2805,12 @@ h3{margin:0 0 10px;font-size:14px;font-weight:500;color:var(--st)}
     <div id="s_sec" class="jbox"></div>
     <div class="jbox mu" style="font-size:12px">Nifty Live shows charts and plans only, it never places orders. Data: free Yahoo Finance, can be delayed.</div>
   </div></div></section>
+  <section class="view" id="v_pa"><div class="pad">
+    <h3>Price Action at option-chain walls</h3>
+    <div id="pabig" style="font-size:13px;line-height:1.5"><span class="mu">Price Action: loading...</span></div>
+    <div class="how"><p><b>How it works:</b> the time frame follows the Chart tab (5m, 15m, 30m, 1h). Open the Chart tab and press the <b>Price Action</b> chip to see the arrows and the wall lines on the chart. Only closed candles are used, so a setup never repaints.</p>
+    <p><b>Rejection</b> = long wick at the wall and the candle closed back. <b>Sweep</b> = pushed a little through the wall and closed back (fake breakout). <b>Engulfing</b> = a big candle swallows the previous one at the wall. <b>Retest</b> = the wall broke, price came back and it now holds from the other side.</p></div>
+  </div></section>
   <section class="view" id="v_news"><div class="pad">
     <div class="scrollx" id="nseg" style="padding-left:0"></div>
     <div id="nbox">
@@ -2869,6 +2875,7 @@ h3{margin:0 0 10px;font-size:14px;font-weight:500;color:var(--st)}
   <button id="n_jrnl" onclick="setView('jrnl')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h11a2 2 0 012 2v14H8a2 2 0 01-2-2z"/><path d="M6 18a2 2 0 012-2h11"/></svg>Journal</button>
   <button id="n_dd" onclick="setView('dd')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5l6 7 4-3 8 10"/><path d="M21 13v6h-6"/></svg>Drawdown</button>
   <button id="n_news" onclick="setView('news')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h12v14H7a2 2 0 01-2-2z"/><path d="M17 9h2.5v8a2 2 0 01-2 2"/><path d="M8 9h6M8 13h6"/></svg>News<i id="ndot"></i></button>
+  <button id="n_pa" onclick="setView('pa')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3v18M16 3v18"/><rect x="5.5" y="8" width="5" height="8" rx="1"/><rect x="13.5" y="6" width="5" height="9" rx="1"/></svg>Price Action</button>
 </div>
 </div>
 <script>
@@ -2945,7 +2952,7 @@ function fixRange(){
 function setView(v){
   if (wide() && v === 'watch') v = 'chart';
   view = v; if (v !== 'set') ss('view', v);                       // settings is a side screen: reopening the app returns to the last tab
-  ['watch','chart','sigs','fib','plan15','plan','opt','jrnl','dd','news','set'].forEach(x => {
+  ['watch','chart','sigs','fib','plan15','plan','opt','jrnl','dd','news','pa','set'].forEach(x => {
     $('v_' + x).classList.toggle('on', x === v);
     if ($('n_' + x)) $('n_' + x).classList.toggle('on', x === v);
   });
@@ -2955,6 +2962,7 @@ function setView(v){
   if (v === 'dd') loadDD();
   if (v === 'opt') loadOpt();
   if (v === 'fib') loadFib();
+  if (v === 'pa'){ drawPA(lastPA); loadPA(); }
   if (v === 'news'){ ss('nseen', String(Math.floor(Date.now() / 1000))); $('ndot').style.display = 'none'; loadNews(); if (nview === 'ev') loadEvents(); }
   if (v === 'set'){ $('pname').value = profName(); drawProfile(); loadAlerts(); }
 }
@@ -3206,26 +3214,38 @@ function clearPA(){
   paSeries.forEach(x => { try { chart.removeSeries(x); } catch(e){} }); paSeries = [];
   paLines.forEach(x => { try { candles.removePriceLine(x); } catch(e){} }); paLines = []; paKey = '';
 }
+function paRows(j, n){
+  return (j.events || []).slice(-n).reverse().map(e => {
+    const buy = e.side === 'BUY', col = buy ? '#00a152' : '#d50000';
+    return '<div style="margin-top:8px"><b style="color:' + col + '">' + e.side + (buy ? ' (sell PE)' : ' (sell CE)') + '</b> ' + e.time + ' - ' + PAN[e.kind] + ' at OC ' + e.lvl + ' ' + fmt(e.level)
+      + (e.fresh ? ' <b style="color:var(--or)">NEW</b>' : '') + '<br><span class="mu">Entry ' + fmt(e.price) + ' | SL ' + fmt(e.sl) + ' | T1 ' + fmt(e.t1) + ' | T2 ' + fmt(e.t2) + '</span></div>';
+  }).join('');
+}
+function paBig(j){                                                  // the full list for the Price Action tab
+  if (!j) return '<span class="mu">Price Action: loading...</span>';
+  if (!j.ok) return '<span style="color:var(--or)">Price Action: ' + (j.why || 'not available') + '</span>';
+  if (j.tf !== tf) return '<span class="mu">Price Action: loading...</span>';
+  const nr = j.near_res, ns = j.near_sup;
+  return '<span class="mu">' + (LBL[tf] || tf) + ' chart, ' + j.name + ' ' + j.expiry + ', ' + (j.live ? 'NSE live ' + j.time : 'last real NSE data ' + j.time) + '</span>'
+    + '<br><span class="mu">Price ' + fmt(j.price) + (nr ? ' | wall above: OC ' + nr.lvl + ' ' + fmt(nr.level) + ' (+' + nr.dist + ')' : '') + (ns ? ' | wall below: OC ' + ns.lvl + ' ' + fmt(ns.level) + ' (-' + ns.dist + ')' : '') + '</span>'
+    + (paRows(j, 12) || '<div style="margin-top:8px" class="mu">No price-action setup at the walls in the last 3 sessions.</div>')
+    + '<div class="mu" style="margin-top:10px">' + (j.gated ? '1H + 4H filter ON: only setups that agree with the trend are shown' + (j.hidden ? ' (' + j.hidden + ' against-trend setups hidden).' : '.')
+      : 'The 1H + 4H filter is applied on the 15m chart only; here every setup is shown.')
+    + ' BUY at a support wall = sell PE, SELL at a resistance wall = sell CE. Wait for the candle to CLOSE; SL is beyond the wick, T1 = 1R, T2 = 2R.</div>';
+}
 function drawPA(j){
   lastPA = j;
   const b = $('b_pa'); if (b) b.className = 'btn' + (showPA ? ' on' : '');
+  const big = $('pabig'); if (big) big.innerHTML = paBig(j);       // the Price Action tab always shows the list
   const box = $('pabox');
   if (!showPA){ if (box) box.innerHTML = ''; clearPA(); return; }
   if (!j){ clearPA(); box.innerHTML = '<span class="mu">Price Action: loading...</span>'; return; }
   if (!j.ok){ clearPA(); box.innerHTML = '<span style="color:var(--or)">Price Action: ' + (j.why || 'not available') + '</span>'; return; }
   if (j.tf !== tf){ clearPA(); box.innerHTML = '<span class="mu">Price Action: loading...</span>'; return; }
-  const rows = (j.events || []).slice(-4).reverse().map(e => {
-    const buy = e.side === 'BUY', col = buy ? '#00a152' : '#d50000';
-    return '<div style="margin-top:4px"><b style="color:' + col + '">' + e.side + (buy ? ' (sell PE)' : ' (sell CE)') + '</b> ' + e.time + ' - ' + PAN[e.kind] + ' at OC ' + e.lvl + ' ' + fmt(e.level)
-      + (e.fresh ? ' <b style="color:var(--or)">NEW</b>' : '') + '<br><span class="mu">Entry ' + fmt(e.price) + ' | SL ' + fmt(e.sl) + ' | T1 ' + fmt(e.t1) + ' | T2 ' + fmt(e.t2) + '</span></div>';
-  }).join('');
-  const nr = j.near_res, ns = j.near_sup;
-  box.innerHTML = '<b>Price Action at option-chain walls</b> <span class="mu">(' + (LBL[tf] || tf) + ' chart, ' + j.name + ' ' + j.expiry + ', ' + (j.live ? 'NSE live ' + j.time : 'last real NSE data ' + j.time) + ')</span>'
-    + '<br><span class="mu">Price ' + fmt(j.price) + (nr ? ' | wall above: OC ' + nr.lvl + ' ' + fmt(nr.level) + ' (+' + nr.dist + ')' : '') + (ns ? ' | wall below: OC ' + ns.lvl + ' ' + fmt(ns.level) + ' (-' + ns.dist + ')' : '') + '</span>'
-    + (rows || '<div style="margin-top:4px" class="mu">No price-action setup at the walls in the last 3 sessions.</div>')
-    + '<div class="mu" style="margin-top:4px">' + (j.gated ? '1H + 4H filter ON: only setups that agree with the trend are shown' + (j.hidden ? ' (' + j.hidden + ' against-trend setups hidden).' : '.')
-      : 'The 1H + 4H filter is applied on the 15m chart only; here every setup is shown.')
-    + ' BUY at a support wall = sell PE, SELL at a resistance wall = sell CE. Wait for the candle to CLOSE; SL is beyond the wick, T1 = 1R, T2 = 2R.</div>';
+  const nr = j.near_res, ns = j.near_sup, ev = (j.events || []).slice(-1)[0];       // chart keeps one short line only, the list is in the Price Action tab
+  box.innerHTML = '<span class="mu">Price Action: ' + (nr ? 'wall above OC ' + nr.lvl + ' ' + fmt(nr.level) : '') + (nr && ns ? ' | ' : '') + (ns ? 'wall below OC ' + ns.lvl + ' ' + fmt(ns.level) : '') + '</span>'
+    + (ev ? ' <span class="mu">| last:</span> <b style="color:' + (ev.side === 'BUY' ? '#00a152' : '#d50000') + '">' + ev.side + '</b> <span class="mu">' + ev.time + ' ' + PAS[ev.kind] + ' ' + ev.lvl + '</span>' + (ev.fresh ? ' <b style="color:var(--or)">NEW</b>' : '') : '')
+    + ' <a onclick="setView(\'pa\')" style="color:var(--bl);cursor:pointer;white-space:nowrap">All setups &rsaquo;</a>';
   const key = JSON.stringify([sym, tf, showOS, j.events, j.levels]);
   if (key === paKey) return;
   clearPA(); paKey = key;
@@ -3245,7 +3265,7 @@ function drawPA(j){
 }
 function togglePA(){ showPA = !showPA; ss('pa', showPA ? '1' : '0'); paKey = ''; if (showPA && !lastPA) loadPA(); drawPA(lastPA); }
 async function loadPA(){
-  if (!showPA) return;
+  if (!showPA && view !== 'pa') return;
   const ws = sym, wt = tf;
   try{
     const j = await (await fetch('/ocpa?sym=' + encodeURIComponent(ws) + '&tf=' + wt + '&_=' + Date.now())).json();
@@ -3253,7 +3273,7 @@ async function loadPA(){
     drawPA(j);
   } catch(e){ if (!lastPA) drawPA({ok: false, why: 'connection problem, try again.'}); }
 }
-setInterval(() => { if (showPA && view === 'chart') loadPA(); }, 30000);
+setInterval(() => { if ((showPA && view === 'chart') || view === 'pa') loadPA(); }, 30000);
 if (showPA) setTimeout(loadPA, 1500);
 function drawFibTabs(){
   const box = $('ftf'); box.innerHTML = '';
@@ -3851,7 +3871,7 @@ function applyLast(L, ws){
   $('st').innerHTML = 'Supertrend: <b class="' + (L.st === 'GREEN' ? 'up' : 'dn') + '">' + L.st + '</b>';
   $('ema').textContent = 'EMA20: ' + L.ema.toFixed(2);
   $('mkt').innerHTML = 'Market <b class="' + (L.market === 'OPEN' ? 'up' : '') + '">' + L.market + '</b>';
-  $('upd').textContent = '| updated ' + L.time + (L.lag != null ? ' | price is ' + L.lag + ' s old at Yahoo' : ' (Yahoo data, may be delayed)') + (dispErr ? ' | display problem: ' + dispErr : '') + ' | build pa1';
+  $('upd').textContent = '| updated ' + L.time + (L.lag != null ? ' | price is ' + L.lag + ' s old at Yahoo' : ' (Yahoo data, may be delayed)') + (dispErr ? ' | display problem: ' + dispErr : '') + ' | build pa2';
   document.title = nm(ws) + ' ' + fmt(L.price);
 }
 async function tickLive(){
@@ -4002,7 +4022,7 @@ async function prefetchAll(){
 
 applyTheme();
 if (wide() && view === 'watch') view = 'chart';
-if (['watch','chart','sigs','fib','plan15','plan','jrnl','dd','news'].indexOf(view) < 0) view = 'chart';
+if (['watch','chart','sigs','fib','plan15','plan','jrnl','dd','news','pa'].indexOf(view) < 0) view = 'chart';
 drawProfile();
 $('nm').textContent = nm(sym);
 setView(view);

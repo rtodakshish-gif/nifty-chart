@@ -1234,6 +1234,124 @@ def oc_sr(sym):
                 note=j.get("note"))
 
 
+# ---------------- Price Action at the option-chain walls ----------------
+OC_PA_BARS = {"5m": 225, "15m": 78, "30m": 39, "1h": 21}      # about the last 3 sessions of each time frame
+PA_RANK = {"Sweep": 3, "Engulfing": 2, "Retest": 2, "Rejection": 1}
+
+
+def _pa_events(df, n_closed, levels, start):
+    """Price-action setups on CLOSED candles at the OI walls. levels = [(price, "R" or "S", name)].
+    Resistance wall (R) -> SELL setups, support wall (S) -> BUY setups:
+      Sweep      = the candle pushed THROUGH the wall (a little) and closed back on the right side (fake breakout / stop hunt)
+      Engulfing  = a candle that engulfs the previous one at the wall, closing back below (R) / above (S) it
+      Rejection  = the candle touched the wall and left a long wick (>= half the candle, >= 2x the body), closed back
+      Retest     = the wall was broken with a close beyond it, price came back to the wall within 8 candles and held (R becomes support -> BUY, S becomes resistance -> SELL)
+    Returns (events sorted by candle, atr14 array)."""
+    o, h, l, c = (df[k].values.astype(float) for k in ("open", "high", "low", "close"))
+    tr = pd.concat([df.high - df.low, (df.high - df.close.shift()).abs(), (df.low - df.close.shift()).abs()], axis=1).max(axis=1)
+    atr = tr.rolling(14, min_periods=1).mean().values
+    found = {}                                                   # (candle, side, wall) -> the strongest setup
+
+    def put(i, side, kind, name, L, ext):
+        k = (i, side, name)
+        old = found.get(k)
+        if old is None or PA_RANK[kind] > PA_RANK[old["kind"]]:
+            found[k] = dict(i=i, side=side, kind=kind, lvl=name, level=float(L), ext=float(ext))
+
+    for L, typ, name in levels:
+        pend = None                                              # (candle of the first close beyond the wall) while we wait for the retest
+        for i in range(max(start, 1), n_closed):
+            a = max(float(atr[i]), 1e-6)
+            tol, rng = 0.3 * a, max(h[i] - l[i], 1e-6)
+            body = abs(c[i] - o[i])
+            if typ == "R":                                       # a ceiling: sell when price is pushed back down
+                top, up_w = max(h[i], h[i - 1]), h[i] - max(o[i], c[i])
+                if L + 0.05 * a < h[i] <= L + 1.5 * a and c[i] < L and c[i] <= l[i] + 0.6 * rng:
+                    put(i, "SELL", "Sweep", name, L, h[i])
+                if L - tol <= top <= L + 1.5 * a and c[i] < L and c[i - 1] > o[i - 1] and c[i] < o[i] and c[i] < o[i - 1] and o[i] >= c[i - 1]:
+                    put(i, "SELL", "Engulfing", name, L, top)
+                if L - tol <= h[i] <= L + 0.05 * a and c[i] < L and up_w >= 0.5 * rng and up_w >= 2 * body:
+                    put(i, "SELL", "Rejection", name, L, h[i])
+                if pend is not None:
+                    if i - pend > 8 or c[i] < L - 0.15 * a:
+                        pend = None
+                    elif l[i] <= L + tol and c[i] > L:
+                        put(i, "BUY", "Retest", name, L, l[i])
+                        pend = None
+                if pend is None and c[i] > L + 0.15 * a and c[i - 1] <= L + 0.15 * a:
+                    pend = i
+            else:                                                # a floor: buy when price is pushed back up
+                bot, lo_w = min(l[i], l[i - 1]), min(o[i], c[i]) - l[i]
+                if L - 1.5 * a <= l[i] < L - 0.05 * a and c[i] > L and c[i] >= h[i] - 0.6 * rng:
+                    put(i, "BUY", "Sweep", name, L, l[i])
+                if L - 1.5 * a <= bot <= L + tol and c[i] > L and c[i - 1] < o[i - 1] and c[i] > o[i] and c[i] > o[i - 1] and o[i] <= c[i - 1]:
+                    put(i, "BUY", "Engulfing", name, L, bot)
+                if L - 0.05 * a <= l[i] <= L + tol and c[i] > L and lo_w >= 0.5 * rng and lo_w >= 2 * body:
+                    put(i, "BUY", "Rejection", name, L, l[i])
+                if pend is not None:
+                    if i - pend > 8 or c[i] > L + 0.15 * a:
+                        pend = None
+                    elif h[i] >= L - tol and c[i] < L:
+                        put(i, "SELL", "Retest", name, L, h[i])
+                        pend = None
+                if pend is None and c[i] < L - 0.15 * a and c[i - 1] >= L - 0.15 * a:
+                    pend = i
+    evs, last = [], {}
+    for e in sorted(found.values(), key=lambda x: (x["i"], x["lvl"])):
+        k = (e["side"], e["lvl"])
+        if k in last and e["i"] - last[k] <= 3:                  # the same wall and side again within 3 candles: one setup is enough
+            continue
+        last[k] = e["i"]
+        evs.append(e)
+    return evs, atr
+
+
+def oc_pa(sym, tf):
+    """Price action (rejection / sweep / engulfing / retest) at the option-chain OI walls, for the chart's own time frame.
+    On the 15m chart only setups that agree with the 1H + 4H trend are kept (the same rule as the signals); the rest are only counted."""
+    if tf not in OC_PA_BARS:
+        return dict(ok=False, why="Price Action works on the 5m, 15m, 30m and 1h charts: open one of those time frames.")
+    oc = oc_sr(sym)
+    if not oc.get("ok"):
+        return oc
+    sec = TFS[tf][2]
+    df = fetch(tf, sym)
+    n_closed = closed_count(df, sec, int(time.time()))
+    if n_closed < 30:
+        return dict(ok=False, why="Not enough candles yet.")
+    levels = ([(float(w["strike"]), "R", "R%d" % (k + 1)) for k, w in enumerate(oc["res"])]
+              + [(float(w["strike"]), "S", "S%d" % (k + 1)) for k, w in enumerate(oc["sup"])])
+    evs, atr = _pa_events(df, n_closed, levels, max(1, n_closed - OC_PA_BARS[tf]))
+    g = gate_for(df, tf, sym)
+    hidden, best = 0, {}
+    for e in evs:
+        i, buy = e["i"], e["side"] == "BUY"
+        if g is not None and int(g[i]) != (1 if buy else -1):
+            hidden += 1
+            continue
+        a = float(atr[i])
+        px = float(df.close.iloc[i])
+        sl = e["ext"] - 0.1 * a if buy else e["ext"] + 0.1 * a
+        risk = abs(px - sl)
+        ts = int(df.time.iloc[i])
+        x = dict(t=ts + SHIFT, time=fmt_sig_time(ts, sec), side=e["side"], kind=e["kind"], lvl=e["lvl"], level=round(e["level"], 2),
+                 price=round(px, 2), bar=round(float(df.low.iloc[i] if buy else df.high.iloc[i]), 2), sl=round(sl, 2),
+                 t1=round(px + (risk if buy else -risk), 2), t2=round(px + (2 * risk if buy else -2 * risk), 2),
+                 fresh=(n_closed - 1 - i) <= 2, _r=PA_RANK[e["kind"]])
+        if i not in best or x["_r"] > best[i]["_r"]:             # one marker per candle
+            best[i] = x
+    out = [best[i] for i in sorted(best)][-40:]
+    for x in out:
+        x.pop("_r", None)
+    px_now = float(df.close.iloc[-1])
+    above = sorted([(L, n) for L, t, n in levels if t == "R" and L > px_now])
+    below = sorted([(L, n) for L, t, n in levels if t == "S" and L < px_now], reverse=True)
+    near = lambda z: dict(lvl=z[1], level=round(z[0], 2), dist=round(abs(z[0] - px_now), 1)) if z else None
+    return dict(ok=True, tf=tf, live=oc["live"], name=oc["name"], expiry=oc["expiry"], time=oc["time"], price=round(px_now, 2),
+                levels=[dict(lvl=n, level=round(L, 2), typ=t) for L, t, n in levels], events=out, hidden=hidden, gated=g is not None,
+                near_res=near(above[0] if above else None), near_sup=near(below[0] if below else None))
+
+
 def oc_reco(rows, spot, expiry, bias, S, src):
     """Hedged option-selling ideas from the chain. For each side up to two ideas:
     'wall'  = the strike AT / BEYOND an OI wall (the price must break the wall first; the premium is lower),
@@ -2616,7 +2734,7 @@ h3{margin:0 0 10px;font-size:14px;font-weight:500;color:var(--st)}
   <section class="view" id="v_chart">
     <div id="ch"><span id="nm">NIFTY 50</span><b id="price">loading...</b><span id="chg"></span><span id="mkt"></span></div>
     <div class="scrollx" id="tfs"></div>
-    <div class="scrollx"><button class="btn" id="b_ref" onclick="hardRefresh()">&#8635; Refresh</button><button class="btn" id="b_str" onclick="toggleStruct()">Structure</button><button class="btn" id="b_sr" onclick="toggleSR()">Support/Resistance</button><button class="btn" id="b_fib" onclick="fibToggleChart()">Fib Retracement</button><button class="btn" id="b_os" onclick="toggleOS()">Option Chain S&amp;R</button><button class="btn" id="b_pl" onclick="togglePlanner()">Planner</button></div>
+    <div class="scrollx"><button class="btn" id="b_ref" onclick="hardRefresh()">&#8635; Refresh</button><button class="btn" id="b_str" onclick="toggleStruct()">Structure</button><button class="btn" id="b_sr" onclick="toggleSR()">Support/Resistance</button><button class="btn" id="b_fib" onclick="fibToggleChart()">Fib Retracement</button><button class="btn" id="b_os" onclick="toggleOS()">Option Chain S&amp;R</button><button class="btn" id="b_pa" onclick="togglePA()">Price Action</button><button class="btn" id="b_pl" onclick="togglePlanner()">Planner</button></div>
     <div id="pl">
       <div class="plg">
         <div><label for="pl_e">Entry</label><input id="pl_e" inputmode="decimal" autocomplete="off"></div>
@@ -2634,6 +2752,7 @@ h3{margin:0 0 10px;font-size:14px;font-weight:500;color:var(--st)}
     <div id="hunt"></div>
     <div id="rsbox"></div>
     <div id="osbox" class="mu" style="font-size:12.5px;padding:2px 14px 0"></div>
+    <div id="pabox" style="font-size:12.5px;padding:2px 14px 0;line-height:1.45"></div>
     <div id="chart"></div>
     <div id="foot"><span id="sum"></span> <span id="upd"></span></div>
   </section>
@@ -2642,7 +2761,7 @@ h3{margin:0 0 10px;font-size:14px;font-weight:500;color:var(--st)}
     <div id="biasbox"></div>
     <div id="sigs"></div>
     <div class="how">
-      <p><b>BUY</b> (green arrow up) / <b>SELL</b> (red arrow down) = every Supertrend flip on a closed candle. All arrows look the same, but the Sim line, the Journal and the trade plans count only the confirmed ones: flip + EMA20 confirmation, and on the 15m chart also 1H + 4H both bullish (BUY) or both bearish (SELL). Signals come only after the candle closes. <b>Option Chain S&amp;R chip:</b> draws the Open Interest walls of the NSE option chain on the chart - red lines = resistance (strikes above the price with the most Call OI), green lines = support (strikes below the price with the most Put OI), purple dashed = max pain. Works for Nifty 50 and Bank Nifty and needs real NSE data; if NSE blocks the server it shows the last real data (with its time) or says it is not available - it never draws estimated walls. The <b>Plan 15m</b> tab is different: it enters only on a CHoCH (CHoCH up = BUY, CHoCH down = SELL).</p>
+      <p><b>BUY</b> (green arrow up) / <b>SELL</b> (red arrow down) = every Supertrend flip on a closed candle. All arrows look the same, but the Sim line, the Journal and the trade plans count only the confirmed ones: flip + EMA20 confirmation, and on the 15m chart also 1H + 4H both bullish (BUY) or both bearish (SELL). Signals come only after the candle closes. <b>Option Chain S&amp;R chip:</b> draws the Open Interest walls of the NSE option chain on the chart - red lines = resistance (strikes above the price with the most Call OI), green lines = support (strikes below the price with the most Put OI), purple dashed = max pain. Works for Nifty 50 and Bank Nifty and needs real NSE data; if NSE blocks the server it shows the last real data (with its time) or says it is not available - it never draws estimated walls. <b>Price Action chip:</b> looks for classic price action at those same OI walls on the chart's own time frame (5m / 15m / 30m / 1h): <i>Rejection</i> = the candle touched the wall, left a long wick and closed back; <i>Sweep</i> = it pushed through the wall (fake breakout) and closed back; <i>Engulfing</i> = an engulfing candle at the wall; <i>Retest</i> = the wall was broken, price came back to it and held. Support wall = BUY (sell PE), resistance wall = SELL (sell CE). On the 15m chart only setups that agree with the 1H + 4H trend are shown. Entry = close of the setup candle, SL beyond the wick, T1 = 1R, T2 = 2R. The <b>Plan 15m</b> tab is different: it enters only on a CHoCH (CHoCH up = BUY, CHoCH down = SELL).</p>
       <p><b>Fib tab:</b> Fibonacci levels (0.5 and 0.618 by default, you can change them) from the latest swing, for any time frame. The levels of the chart's time frame are also drawn on the chart as dashed yellow lines along the latest move (from its start to now). Use the <b>Fib</b> button above the chart to switch them on or off.</p>
       <p><b>Structure:</b> BOS = close breaks the last swing high/low (trend continues). CHoCH = break against the earlier trend (possible reversal). Dashed grey lines = latest unbroken swing high/low.</p>
       <p><b>Demand / Supply zones (inside Support/Resistance):</b> green box = demand: price stayed in a tight range (consolidation) and then jumped UP out of it, so buyers may defend it again. Red box = supply: tight range, then a big drop. The box is the consolidation range. Dim = price already came back once (tested). It disappears when a candle closes through it. Zones are <b>always taken from the 1-hour chart</b>, on every time frame (1m ... 1M). A zone shows <b>as soon as the breakout happens</b>, even while the 1-hour candle is still running (it is rechecked every 10 seconds). If that candle then falls back, the zone can disappear again.</p>
@@ -2847,11 +2966,11 @@ TFS.forEach(x => {
   b.className = 'btn'; b.textContent = LBL[x] || x; b.id = 'tf_' + x;
   b.onclick = () => {
     tf = x; ss('ntf', x);
-    first = true; lastT = 0; clearStructure(); clearLiquidity(); clearSR(); clearFibLines(); clearSMC(); mark();
+    first = true; lastT = 0; clearStructure(); clearLiquidity(); clearSR(); clearFibLines(); clearSMC(); clearPA(); lastPA = null; mark();
     const c = dcache[sym + '|' + x];
     if (c && Date.now() - c.t < 600000){ try { renderData(c.j, x, sym); } catch(e){ console.error(e); setLoading(true, x); } }     // paint the last answer at once ...
     else setLoading(true, x);
-    tick(); loadSigs();                                                                                                           // ... and refresh it
+    tick(); loadSigs(); loadPA();                                                                                                 // ... and refresh it
   };
   tbox.appendChild(b);
 });
@@ -3067,7 +3186,7 @@ function drawOS(j){
   (j.sup || []).forEach((w, i) => add(w.strike, '#2e7d32', w.strong ? 2 : 1, 0, 'OC S' + (i + 1) + ' ' + fmtL(w.oi)));
   if (j.pain) add(j.pain, '#8e24aa', 1, 2, 'Max pain');
 }
-function toggleOS(){ showOS = !showOS; ss('os', showOS ? '1' : '0'); osKey = ''; if (showOS && !lastOS) loadOS(); drawOS(lastOS); }
+function toggleOS(){ showOS = !showOS; ss('os', showOS ? '1' : '0'); osKey = ''; if (showOS && !lastOS) loadOS(); drawOS(lastOS); paKey = ''; drawPA(lastPA); }
 async function loadOS(){
   if (!showOS) return;
   const ws = sym;
@@ -3079,6 +3198,63 @@ async function loadOS(){
 }
 setInterval(() => { if (showOS && view === 'chart') loadOS(); }, 30000);
 if (showOS) setTimeout(loadOS, 1500);
+/* ---------- Price Action at the option-chain walls: rejection / sweep / engulfing / retest on the OI walls ---------- */
+let showPA = ls('pa', '0') === '1', paSeries = [], paLines = [], paKey = '', lastPA = null;
+const PAS = {Rejection: 'Rej', Sweep: 'Sweep', Engulfing: 'Engulf', Retest: 'Retest'};
+const PAN = {Rejection: 'rejection (long wick, closed back)', Sweep: 'fake breakout (swept the wall, closed back)', Engulfing: 'engulfing candle', Retest: 'retest of a broken wall (it was broken, price came back and it now holds from the other side)'};
+function clearPA(){
+  paSeries.forEach(x => { try { chart.removeSeries(x); } catch(e){} }); paSeries = [];
+  paLines.forEach(x => { try { candles.removePriceLine(x); } catch(e){} }); paLines = []; paKey = '';
+}
+function drawPA(j){
+  lastPA = j;
+  const b = $('b_pa'); if (b) b.className = 'btn' + (showPA ? ' on' : '');
+  const box = $('pabox');
+  if (!showPA){ if (box) box.innerHTML = ''; clearPA(); return; }
+  if (!j){ clearPA(); box.innerHTML = '<span class="mu">Price Action: loading...</span>'; return; }
+  if (!j.ok){ clearPA(); box.innerHTML = '<span style="color:var(--or)">Price Action: ' + (j.why || 'not available') + '</span>'; return; }
+  if (j.tf !== tf){ clearPA(); box.innerHTML = '<span class="mu">Price Action: loading...</span>'; return; }
+  const rows = (j.events || []).slice(-4).reverse().map(e => {
+    const buy = e.side === 'BUY', col = buy ? '#00a152' : '#d50000';
+    return '<div style="margin-top:4px"><b style="color:' + col + '">' + e.side + (buy ? ' (sell PE)' : ' (sell CE)') + '</b> ' + e.time + ' - ' + PAN[e.kind] + ' at OC ' + e.lvl + ' ' + fmt(e.level)
+      + (e.fresh ? ' <b style="color:var(--or)">NEW</b>' : '') + '<br><span class="mu">Entry ' + fmt(e.price) + ' | SL ' + fmt(e.sl) + ' | T1 ' + fmt(e.t1) + ' | T2 ' + fmt(e.t2) + '</span></div>';
+  }).join('');
+  const nr = j.near_res, ns = j.near_sup;
+  box.innerHTML = '<b>Price Action at option-chain walls</b> <span class="mu">(' + (LBL[tf] || tf) + ' chart, ' + j.name + ' ' + j.expiry + ', ' + (j.live ? 'NSE live ' + j.time : 'last real NSE data ' + j.time) + ')</span>'
+    + '<br><span class="mu">Price ' + fmt(j.price) + (nr ? ' | wall above: OC ' + nr.lvl + ' ' + fmt(nr.level) + ' (+' + nr.dist + ')' : '') + (ns ? ' | wall below: OC ' + ns.lvl + ' ' + fmt(ns.level) + ' (-' + ns.dist + ')' : '') + '</span>'
+    + (rows || '<div style="margin-top:4px" class="mu">No price-action setup at the walls in the last 3 sessions.</div>')
+    + '<div class="mu" style="margin-top:4px">' + (j.gated ? '1H + 4H filter ON: only setups that agree with the trend are shown' + (j.hidden ? ' (' + j.hidden + ' against-trend setups hidden).' : '.')
+      : 'The 1H + 4H filter is applied on the 15m chart only; here every setup is shown.')
+    + ' BUY at a support wall = sell PE, SELL at a resistance wall = sell CE. Wait for the candle to CLOSE; SL is beyond the wick, T1 = 1R, T2 = 2R.</div>';
+  const key = JSON.stringify([sym, tf, showOS, j.events, j.levels]);
+  if (key === paKey) return;
+  clearPA(); paKey = key;
+  if (!showOS) (j.levels || []).forEach(w => {
+    const col = w.typ === 'R' ? '#d32f2f' : '#2e7d32';
+    paLines.push(candles.createPriceLine({price: w.level, color: col, lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: 'OC ' + w.lvl, axisLabelColor: col, axisLabelTextColor: '#ffffff'}));
+  });
+  const byT = new Map(); (j.events || []).forEach(e => { if (!byT.has(e.t)) byT.set(e.t, e); });
+  const evs = Array.from(byT.values()).sort((a, b) => a.t - b.t);
+  if (evs.length){
+    const m = chart.addLineSeries({color: 'rgba(0,0,0,0)', lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, autoscaleInfoProvider: () => null});
+    m.setData(evs.map(e => ({time: e.t, value: e.bar})));
+    m.setMarkers(evs.map(e => ({time: e.t, position: e.side === 'BUY' ? 'belowBar' : 'aboveBar', color: e.side === 'BUY' ? '#00c853' : '#ff1744',
+      shape: e.side === 'BUY' ? 'arrowUp' : 'arrowDown', text: PAS[e.kind] + ' ' + e.lvl})));
+    paSeries.push(m);
+  }
+}
+function togglePA(){ showPA = !showPA; ss('pa', showPA ? '1' : '0'); paKey = ''; if (showPA && !lastPA) loadPA(); drawPA(lastPA); }
+async function loadPA(){
+  if (!showPA) return;
+  const ws = sym, wt = tf;
+  try{
+    const j = await (await fetch('/ocpa?sym=' + encodeURIComponent(ws) + '&tf=' + wt + '&_=' + Date.now())).json();
+    if (ws !== sym || wt !== tf) return;
+    drawPA(j);
+  } catch(e){ if (!lastPA) drawPA({ok: false, why: 'connection problem, try again.'}); }
+}
+setInterval(() => { if (showPA && view === 'chart') loadPA(); }, 30000);
+if (showPA) setTimeout(loadPA, 1500);
 function drawFibTabs(){
   const box = $('ftf'); box.innerHTML = '';
   FTFS.forEach(x => {
@@ -3655,9 +3831,9 @@ function selectSym(s){
   sym = s; ss('nsym', s);
   for (const k in dcache) delete dcache[k];
   setLoading(true, tf);
-  first = true; lastT = 0; clearStructure(); clearLiquidity(); clearSR(); clearFibLines(); clearSMC(); clearRS(); clearOS(); lastOS = null; clearPL(); plLoad(); lastPlanner = null; lastPx = null; ctimes = []; pickMode = null; plSync();
+  first = true; lastT = 0; clearStructure(); clearLiquidity(); clearSR(); clearFibLines(); clearSMC(); clearRS(); clearOS(); lastOS = null; clearPA(); lastPA = null; clearPL(); plLoad(); lastPlanner = null; lastPx = null; ctimes = []; pickMode = null; plSync();
   $('nm').textContent = nm(s); $('price').textContent = '...'; $('chg').textContent = '';
-  renderWatch(); setView('chart'); loadOS();
+  renderWatch(); setView('chart'); loadOS(); loadPA();
   bias = null; drawBias(); loadBias(); tick(); loadSigs(); loadPlan(); loadNews();
 }
 
@@ -3675,7 +3851,7 @@ function applyLast(L, ws){
   $('st').innerHTML = 'Supertrend: <b class="' + (L.st === 'GREEN' ? 'up' : 'dn') + '">' + L.st + '</b>';
   $('ema').textContent = 'EMA20: ' + L.ema.toFixed(2);
   $('mkt').innerHTML = 'Market <b class="' + (L.market === 'OPEN' ? 'up' : '') + '">' + L.market + '</b>';
-  $('upd').textContent = '| updated ' + L.time + (L.lag != null ? ' | price is ' + L.lag + ' s old at Yahoo' : ' (Yahoo data, may be delayed)') + (dispErr ? ' | display problem: ' + dispErr : '') + ' | build fib2';
+  $('upd').textContent = '| updated ' + L.time + (L.lag != null ? ' | price is ' + L.lag + ' s old at Yahoo' : ' (Yahoo data, may be delayed)') + (dispErr ? ' | display problem: ' + dispErr : '') + ' | build pa1';
   document.title = nm(ws) + ' ' + fmt(L.price);
 }
 async function tickLive(){
@@ -3704,9 +3880,9 @@ async function tick(){
   try { await tickInner(); } finally { if (busy === key) busy = ''; }
 }
 function hardRefresh(){
-  forceNext = true; first = true; lastT = 0; clearStructure(); clearLiquidity(); clearSR(); clearFibLines(); clearSMC(); clearRS(); clearOS(); lastOS = null; clearPL();
+  forceNext = true; first = true; lastT = 0; clearStructure(); clearLiquidity(); clearSR(); clearFibLines(); clearSMC(); clearRS(); clearOS(); lastOS = null; clearPA(); lastPA = null; clearPL();
   $('upd').textContent = 'refreshing...';
-  tick(); loadSigs(true); loadPlan(true); loadBias(true); loadQuotes();
+  loadPA(); tick(); loadSigs(true); loadPlan(true); loadBias(true); loadQuotes();
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden){ tick(); tickLive(); loadSigs(); loadPlan(); loadQuotes(); } });
 
@@ -3773,6 +3949,7 @@ function renderData(j, want, ws){
   drawSMC(j.smc);
   drawRS(j.range);
   drawOS(lastOS);
+  drawPA(lastPA);
   drawFibLines(j.fib);
   lastPlanner = j.planner; plInfo();
   if (Date.now() - liveOk > 3000) applyLast(j.last, ws);
@@ -4807,6 +4984,13 @@ class Handler(BaseHTTPRequestHandler):
             q = parse_qs(u.query)
             try:
                 body = json.dumps(oc_sr(clean_sym(q.get("sym", [DEFAULT_SYM])[0]))).encode("utf-8")
+            except Exception as e:
+                body = json.dumps({"ok": False, "why": "Could not load (%s)" % str(e)[:80]}).encode("utf-8")
+            self._send(200, "application/json", body)
+        elif u.path == "/ocpa":
+            q = parse_qs(u.query)
+            try:
+                body = json.dumps(oc_pa(clean_sym(q.get("sym", [DEFAULT_SYM])[0]), q.get("tf", ["15m"])[0])).encode("utf-8")
             except Exception as e:
                 body = json.dumps({"ok": False, "why": "Could not load (%s)" % str(e)[:80]}).encode("utf-8")
             self._send(200, "application/json", body)

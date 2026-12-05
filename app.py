@@ -1500,12 +1500,11 @@ def price_action(sym, tf):
     levels = [(p, t, n) for p, n, _ in lv for t in ("R", "S")]
     evs, atr = _pa_events(df, n_closed, levels, max(1, n_closed - OC_PA_BARS[tf]))
     g = gate_for(df, tf, sym)
-    hidden, best = 0, {}
+    against, best = 0, {}
     for e in evs:
         i, buy = e["i"], e["side"] == "BUY"
-        if g is not None and int(g[i]) != (1 if buy else -1):
-            hidden += 1
-            continue
+        vs = g is not None and int(g[i]) != (1 if buy else -1)          # 1H + 4H do not agree with this side: still shown, flagged "against the trend"
+        against += int(vs)
         a = float(atr[i])
         px = float(df.close.iloc[i])
         sl = e["ext"] - 0.1 * a if buy else e["ext"] + 0.1 * a
@@ -1514,21 +1513,20 @@ def price_action(sym, tf):
         x = dict(t=ts + SHIFT, time=fmt_sig_time(ts, sec), side=e["side"], kind=e["kind"], lvl=e["lvl"], level=round(e["level"], 2),
                  price=round(px, 2), bar=round(float(df.low.iloc[i] if buy else df.high.iloc[i]), 2), sl=round(sl, 2),
                  t1=round(px + (risk if buy else -risk), 2), t2=round(px + (2 * risk if buy else -2 * risk), 2),
-                 fresh=(n_closed - 1 - i) <= 2, _r=PA_RANK[e["kind"]])
+                 fresh=(n_closed - 1 - i) <= 2, against=bool(vs), _r=PA_RANK[e["kind"]])
         if i not in best or x["_r"] > best[i]["_r"]:             # one marker per candle
             best[i] = x
-    try:                                                           # advanced setup: 3 drives + wedge (BUY / SELL), same 1H + 4H gate as the others
+    try:                                                           # advanced setup: 3 drives + wedge (BUY / SELL), flagged against-trend by the 1H + 4H filter like the others
         for p in drives3(df, n_closed, atr14):
             i, buy = p["i"], p["side"] == "BUY"
             if i < n_closed - 1 - D3_SHOW[tf]:
                 continue
-            if g is not None and int(g[i]) != (1 if buy else -1):
-                hidden += 1
-                continue
+            vs = g is not None and int(g[i]) != (1 if buy else -1)
+            against += int(vs)
             ts = int(df.time.iloc[i])
             best[i] = dict(t=ts + SHIFT, time=fmt_sig_time(ts, sec), side=p["side"], kind="Drives3", lvl="KEY", level=round((p["kl"][0] + p["kl"][1]) / 2, 2),
                            price=p["entry"], bar=round(float(df.low.iloc[i] if buy else df.high.iloc[i]), 2), sl=p["sl"], t1=p["t1"], t2=p["t2"],
-                           fresh=(n_closed - 1 - i) <= 2, _r=PA_RANK["Drives3"], status=p["status"], rr=p["rr"], d3=p["geo"])
+                           fresh=(n_closed - 1 - i) <= 2, _r=PA_RANK["Drives3"], status=p["status"], rr=p["rr"], d3=p["geo"], against=bool(vs))
     except Exception as e:
         print("drives3 note:", e)
     out = [best[i] for i in sorted(best)][-40:]
@@ -1539,7 +1537,7 @@ def price_action(sym, tf):
     below = sorted([(p, n) for p, n, _ in lv if p < px_now], reverse=True)
     near = lambda z: dict(lvl=z[1], level=round(z[0], 2), dist=round(abs(z[0] - px_now), 1)) if z else None
     return dict(ok=True, tf=tf, src=("%s swing support/resistance" % ("1H" if src == SR_TF else src)) + " + previous day high/low",
-                price=round(px_now, 2), levels=[dict(lvl=n, level=round(p, 2), touches=t) for p, n, t in lv], events=out, hidden=hidden,
+                price=round(px_now, 2), levels=[dict(lvl=n, level=round(p, 2), touches=t) for p, n, t in lv], events=out, against=against,
                 gated=g is not None, near_res=near(above[0] if above else None), near_sup=near(below[0] if below else None))
 
 
@@ -3412,18 +3410,19 @@ const D3ST = {open: 'Trade is on (no SL / target hit yet)', stopped: 'SL hit', t
 function paRow3(e){
   const buy = e.side === 'BUY', col = buy ? '#00a152' : '#d50000', g = e.d3 || {}, dr = g.drives || [], kl = g.kl || [e.level, e.level];
   return '<div style="margin-top:10px;padding:6px 8px;border-left:3px solid ' + col + '"><b style="color:' + col + '">' + e.side + (buy ? ' (sell PE)' : ' (sell CE)') + '</b> ' + e.time
-    + ' - <b>3 drives ' + (buy ? 'up + falling wedge' : 'down + rising wedge') + '</b>' + (e.fresh ? ' <b style="color:var(--or)">NEW</b>' : '')
+    + ' - <b>3 drives ' + (buy ? 'up + falling wedge' : 'down + rising wedge') + '</b>' + (e.fresh ? ' <b style="color:var(--or)">NEW</b>' : '') + (e.against ? PAVS : '')
     + '<br><span class="mu">3 ' + (buy ? 'higher highs' : 'lower lows') + ' (' + dr.map((d, i) => 'D' + (i + 1) + ' ' + fmt(d[1])).join(' | ') + '), the ' + (buy ? 'rising' : 'falling') + ' trendline broke, price came back to the key level '
     + fmt(kl[0]) + ' - ' + fmt(kl[1]) + ', made a ' + (buy ? 'falling' : 'rising') + ' wedge there and a long ' + (buy ? 'green' : 'red') + ' candle broke out of the wedge.</span>'
     + '<br><span class="mu">Entry ' + fmt(e.price) + ' | SL ' + fmt(e.sl) + ' | T1 ' + fmt(e.t1) + ' (Drive 2) | T2 ' + fmt(e.t2) + ' (Drive 3) | RR 1:' + e.rr + '</span>'
     + '<br><b>' + (D3ST[e.status] || e.status) + '</b></div>';
 }
+const PAVS = ' <span style="color:var(--or);font-size:11.5px">[against the 1H + 4H trend]</span>';
 function paRows(j, n){
   return (j.events || []).slice(-n).reverse().map(e => {
     if (e.kind === 'Drives3') return paRow3(e);
     const buy = e.side === 'BUY', col = buy ? '#00a152' : '#d50000';
     return '<div style="margin-top:8px"><b style="color:' + col + '">' + e.side + (buy ? ' (sell PE)' : ' (sell CE)') + '</b> ' + e.time + ' - ' + PAN[e.kind] + ' at ' + paName(e.lvl) + ' ' + fmt(e.level)
-      + (e.fresh ? ' <b style="color:var(--or)">NEW</b>' : '') + '<br><span class="mu">Entry ' + fmt(e.price) + ' | SL ' + fmt(e.sl) + ' | T1 ' + fmt(e.t1) + ' | T2 ' + fmt(e.t2) + '</span></div>';
+      + (e.fresh ? ' <b style="color:var(--or)">NEW</b>' : '') + (e.against ? PAVS : '') + '<br><span class="mu">Entry ' + fmt(e.price) + ' | SL ' + fmt(e.sl) + ' | T1 ' + fmt(e.t1) + ' | T2 ' + fmt(e.t2) + '</span></div>';
   }).join('');
 }
 function paBig(j){                                                  // the full list for the Price Action tab
@@ -3434,7 +3433,7 @@ function paBig(j){                                                  // the full 
   return '<span class="mu">' + (LBL[tf] || tf) + ' chart | levels: ' + j.src + '</span>'
     + '<br><span class="mu">Price ' + fmt(j.price) + (nr ? ' | level above: ' + paNear(nr) + ' (+' + nr.dist + ')' : '') + (ns ? ' | level below: ' + paNear(ns) + ' (-' + ns.dist + ')' : '') + '</span>'
     + (paRows(j, 12) || '<div style="margin-top:8px" class="mu">No price-action setup at the levels in the last 3 sessions.</div>')
-    + '<div class="mu" style="margin-top:10px">' + (j.gated ? '1H + 4H filter ON: only setups that agree with the trend are shown' + (j.hidden ? ' (' + j.hidden + ' against-trend setups hidden).' : '.')
+    + '<div class="mu" style="margin-top:10px">' + (j.gated ? '1H + 4H filter ON: setups that go against the 1H + 4H trend are still listed but marked' + (j.against ? ' (' + j.against + ' of them) and drawn grey on the chart.' : '.')
       : 'The 1H + 4H filter is applied on the 15m chart only; here every setup is shown.')
     + ' BUY at a support level = sell PE, SELL at a resistance level = sell CE. Wait for the candle to CLOSE; SL is beyond the wick, T1 = 1R, T2 = 2R.</div>';
 }
@@ -3449,7 +3448,7 @@ function drawPA(j){
   if (j.tf !== tf){ clearPA(); box.innerHTML = '<span class="mu">Price Action: loading...</span>'; return; }
   const nr = j.near_res, ns = j.near_sup, ev = (j.events || []).slice(-1)[0];       // chart keeps one short line only, the list is in the Price Action tab
   box.innerHTML = '<span class="mu">Price Action: ' + (nr ? 'level above ' + paNear(nr) : '') + (nr && ns ? ' | ' : '') + (ns ? 'level below ' + paNear(ns) : '') + '</span>'
-    + (ev ? ' <span class="mu">| last:</span> <b style="color:' + (ev.side === 'BUY' ? '#00a152' : '#d50000') + '">' + ev.side + '</b> <span class="mu">' + ev.time + ' ' + (ev.kind === 'Drives3' ? PAS[ev.kind] : PAS[ev.kind] + ' ' + ev.lvl) + '</span>' + (ev.fresh ? ' <b style="color:var(--or)">NEW</b>' : '') : '')
+    + (!ev ? ' <span class="mu">| no setup in the last 3 sessions</span>' : '') + (ev ? ' <span class="mu">| last:</span> <b style="color:' + (ev.against ? '#9e9e9e' : ev.side === 'BUY' ? '#00a152' : '#d50000') + '">' + ev.side + '</b> <span class="mu">' + ev.time + ' ' + (ev.kind === 'Drives3' ? PAS[ev.kind] : PAS[ev.kind] + ' ' + ev.lvl) + '</span>' + (ev.against ? ' <span style="color:var(--or)">vs trend</span>' : '') + (ev.fresh ? ' <b style="color:var(--or)">NEW</b>' : '') : '')
     + ' <a onclick="setView(\'pa\')" style="color:var(--bl);cursor:pointer;white-space:nowrap">All setups &rsaquo;</a>';
   const key = JSON.stringify([sym, tf, j.events]);
   if (key === paKey) return;
@@ -3459,7 +3458,7 @@ function drawPA(j){
   if (evs.length){
     const m = chart.addLineSeries({color: 'rgba(0,0,0,0)', lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, autoscaleInfoProvider: () => null});
     m.setData(evs.map(e => ({time: e.t, value: e.bar})));
-    m.setMarkers(evs.map(e => ({time: e.t, position: e.side === 'BUY' ? 'belowBar' : 'aboveBar', color: e.side === 'BUY' ? '#00c853' : '#ff1744',
+    m.setMarkers(evs.map(e => ({time: e.t, position: e.side === 'BUY' ? 'belowBar' : 'aboveBar', color: e.against ? '#9e9e9e' : (e.side === 'BUY' ? '#00c853' : '#ff1744'),
       shape: e.side === 'BUY' ? 'arrowUp' : 'arrowDown', text: e.kind === 'Drives3' ? '3D ' + e.side : PAS[e.kind] + ' ' + e.lvl})));
     paSeries.push(m);
   }
@@ -4090,7 +4089,7 @@ function applyLast(L, ws){
   $('st').innerHTML = 'Supertrend: <b class="' + (L.st === 'GREEN' ? 'up' : 'dn') + '">' + L.st + '</b>';
   $('ema').textContent = 'EMA20: ' + L.ema.toFixed(2);
   $('mkt').innerHTML = 'Market <b class="' + (L.market === 'OPEN' ? 'up' : '') + '">' + L.market + '</b>';
-  $('upd').textContent = '| updated ' + L.time + (L.lag != null ? ' | price is ' + L.lag + ' s old at Yahoo' : ' (Yahoo data, may be delayed)') + (dispErr ? ' | display problem: ' + dispErr : '') + ' | build pa4';
+  $('upd').textContent = '| updated ' + L.time + (L.lag != null ? ' | price is ' + L.lag + ' s old at Yahoo' : ' (Yahoo data, may be delayed)') + (dispErr ? ' | display problem: ' + dispErr : '') + ' | build pa5';
   document.title = nm(ws) + ' ' + fmt(L.price);
 }
 async function tickLive(){

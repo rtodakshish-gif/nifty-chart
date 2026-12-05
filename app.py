@@ -1236,7 +1236,7 @@ def oc_sr(sym):
 
 # ---------------- Price Action at the chart's own support / resistance (swing S/R + previous day high / low) ----------------
 OC_PA_BARS = {"5m": 225, "15m": 78, "30m": 39, "1h": 21}      # about the last 3 sessions of each time frame
-PA_RANK = {"Retest": 4, "Sweep": 3, "Engulfing": 2, "Rejection": 1}          # when one candle fits two names (a level is read from both sides), the strongest name is kept
+PA_RANK = {"Drives3": 5, "Retest": 4, "Sweep": 3, "Engulfing": 2, "Rejection": 1}          # when one candle fits two names (a level is read from both sides), the strongest name is kept
 
 
 def _pa_events(df, n_closed, levels, start):
@@ -1307,6 +1307,153 @@ def _pa_events(df, n_closed, levels, start):
     return evs, atr
 
 
+# ---------- Advanced price action: 3 Drives + Falling Wedge (BUY) / 3 Drives down + Rising Wedge (SELL) ----------
+D3_PIVOT = 3             # candles each side of a drive top / demand low
+D3_MIN_STEP = 0.3        # every drive must top the previous one by this many ATR
+D3_MIN_PULL = 0.8        # every pullback must be at least this many ATR deep
+D3_ZONE_TOL = 1.0        # the two demand lows (= the key level) must sit within this many ATR of each other
+D3_MIN_HEIGHT = 3.0      # base low -> drive 3 must be at least this many ATR
+D3_MAX_BARS = 120        # the entry must come within this many candles after drive 3
+D3_WEDGE_BARS = (8, 80)  # length of the wedge in candles
+D3_MIN_RR = 1.5          # T2 (drive 3 high) must pay at least this many R
+D3_SHOW = {k: 3 * v for k, v in OC_PA_BARS.items()}          # entries of the last ~9 sessions are listed
+
+
+def _d3_wedge(h, l, s0, s1, a):
+    """Falling wedge inside candles s0..s1: lower highs (upper line) and flat / lower lows (lower line) that converge."""
+    n = s1 - s0 + 1
+    if n < D3_WEDGE_BARS[0] or n > D3_WEDGE_BARS[1]:
+        return None
+    pk, tr = [], []
+    for j in range(s0 + 2, s1 - 1):
+        if h[j] >= h[j - 2:j + 3].max() and (not pk or j - pk[-1] > 2):
+            pk.append(j)
+        if l[j] <= l[j - 2:j + 3].min() and (not tr or j - tr[-1] > 2):
+            tr.append(j)
+    if len(pk) < 2 or len(tr) < 2:
+        return None
+    p0, p1, t0, t1 = pk[0], pk[-1], tr[0], tr[-1]
+    if p1 - p0 < 3 or t1 - t0 < 3:
+        return None
+    if h[p0] - h[p1] < 0.3 * a or l[t1] > l[t0] + 0.3 * a:           # highs must fall, lows must not rise
+        return None
+    su, sl_ = (h[p1] - h[p0]) / (p1 - p0), (l[t1] - l[t0]) / (t1 - t0)
+    U = lambda j: h[p0] + su * (j - p0)
+    L = lambda j: l[t0] + sl_ * (j - t0)
+    x0 = min(p0, t0)
+    w0, w1 = U(x0) - L(x0), U(s1) - L(s1)
+    if w1 < 0.15 * a or w1 > 0.8 * w0:                                 # the two lines must converge
+        return None
+    if any(h[j] > U(j) + 0.35 * a for j in pk[1:-1]) or any(l[j] < L(j) - 0.35 * a for j in tr[1:-1]):
+        return None
+    return dict(p0=p0, p1=p1, t0=t0, t1=t1, U=U, L=L)
+
+
+def _d3_scan_up(o, h, l, c, atr, n_closed):
+    """Bullish pattern on CLOSED candles (the bearish one is this same scan on mirrored prices):
+    base low B -> Drive 1 -> demand low P1 -> Drive 2 -> demand low P2 -> Drive 3 (three higher tops, P1 / P2 = the key level),
+    price then closes below the rising trendline B-P2 (breakdown), falls back to the key level and builds a falling wedge there,
+    and a LONG bullish candle closes above the upper wedge line = ENTRY. SL under the wedge low, T1 = Drive 2 high, T2 = Drive 3 high."""
+    zz, _ = zigzag_raw(pd.DataFrame(dict(high=h, low=l)), n_closed, D3_PIVOT)
+    out = []
+    for k in range(1, len(zz) - 4):
+        B, H1, P1, H2, P2, H3 = zz[k - 1:k + 5]
+        if not H1[1]:
+            continue
+        jB, jH1, jP1, jH2, jP2, jH3 = B[0], H1[0], P1[0], H2[0], P2[0], H3[0]
+        a = float(atr[jH3])
+        if a <= 0:
+            continue
+        b, h1, p1, h2, p2, h3 = B[2], H1[2], P1[2], H2[2], P2[2], H3[2]
+        if h2 - h1 < D3_MIN_STEP * a or h3 - h2 < D3_MIN_STEP * a:
+            continue
+        if h1 - p1 < D3_MIN_PULL * a or h2 - p2 < D3_MIN_PULL * a:
+            continue
+        if abs(p1 - p2) > D3_ZONE_TOL * a or h3 - b < D3_MIN_HEIGHT * a or p2 - b < 0.5 * a:
+            continue
+        slope = (p2 - b) / (jP2 - jB)
+        line = lambda j, b=b, slope=slope, jB=jB: b + slope * (j - jB)
+        if p1 < line(jP1) - 0.3 * a:                                        # the first demand low must sit on / above the rising line
+            continue
+        kl_lo, kl_hi = min(p1, p2) - 0.3 * a, max(p1, p2) + 0.3 * a
+        i_bd = None
+        for i in range(jH3 + 1, min(n_closed, jH3 + D3_MAX_BARS)):
+            if h[i] > h3 + 0.1 * a:                                         # a new high: drive 3 was not the last drive
+                break
+            if c[i] < line(i):                                              # first close below the rising trendline
+                i_bd = i
+                break
+        if i_bd is None:
+            continue
+        for i in range(i_bd + 1, min(n_closed, jH3 + D3_MAX_BARS + 1)):
+            if c[i] < kl_lo - 0.75 * a or c[i] >= h3:                       # key level lost, or everything recovered without a wedge entry
+                break
+            a_i = float(atr[i])
+            body, rng = c[i] - o[i], h[i] - l[i]
+            if rng <= 0 or body < 0.8 * a_i or c[i] - l[i] < 0.65 * rng:     # a LONG bar that closes near its high
+                continue
+            prev = np.abs(c[max(0, i - 10):i] - o[max(0, i - 10):i])
+            if len(prev) and body < 1.5 * prev.mean():
+                continue
+            if l[i_bd:i].min() > kl_hi:                                     # price has not come back to the key level yet
+                continue
+            w = _d3_wedge(h, l, i_bd, i - 1, a)
+            if not w or l[w["t1"]] > kl_hi + 1.0 * a:                       # the wedge must end AT the key level
+                continue
+            if not (c[i] > w["U"](i) and c[i - 1] <= w["U"](i - 1) + 0.1 * a):   # first close above the upper wedge line
+                continue
+            sl = min(l[i_bd:i].min(), l[i]) - 0.1 * a_i
+            entry, t1_, t2_ = float(c[i]), h2, h3
+            risk = entry - sl
+            if risk <= 0 or entry >= t1_ or (t2_ - entry) < D3_MIN_RR * risk:
+                continue
+            status, j_exit = "open", n_closed - 1                           # replay on closed candles; SL first when both are touched in one candle
+            for m in range(i + 1, n_closed):
+                if status == "t1":
+                    if h[m] >= t2_:
+                        status, j_exit = "t2", m
+                        break
+                    continue
+                if l[m] <= sl:
+                    status, j_exit = "stopped", m
+                    break
+                if h[m] >= t2_:
+                    status, j_exit = "t2", m
+                    break
+                if h[m] >= t1_:
+                    status = "t1"
+            out.append(dict(jB=jB, jH1=jH1, jP1=jP1, jH2=jH2, jP2=jP2, jH3=jH3, i_bd=i_bd, i=i, b=b, h1=h1, p1=p1, h2=h2, p2=p2, h3=h3,
+                            kl=(kl_lo, kl_hi), line=line, wedge=w, entry=entry, sl=sl, t1=t1_, t2=t2_, rr=round((t2_ - entry) / risk, 2),
+                            status=status, j_exit=j_exit))
+            break
+    return out
+
+
+def drives3(df, n_closed, atr):
+    """All 3-drives + wedge setups (BUY and SELL) on the closed candles, with the geometry to draw them (prices real, times = chart times)."""
+    o, h, l, c = (df[k].values.astype(float) for k in ("open", "high", "low", "close"))
+    t = df["time"].astype("int64").values + SHIFT
+    found = {}
+    for up in (True, False):
+        s = 1.0 if up else -1.0
+        oo, hh, ll, cc = (o, h, l, c) if up else (-o, -l, -h, -c)           # the bearish pattern = the bullish one on mirrored prices
+        for p in _d3_scan_up(oo, hh, ll, cc, atr, n_closed):
+            P = lambda v, s=s: round(s * float(v), 2)
+            w, xi = p["wedge"], p["i"]
+            kl = sorted([P(p["kl"][0]), P(p["kl"][1])])
+            geo = dict(drives=[[int(t[p[j]]), P(p[v])] for j, v in (("jH1", "h1"), ("jH2", "h2"), ("jH3", "h3"))],
+                       demand=[[int(t[p["jP1"]]), P(p["p1"])], [int(t[p["jP2"]]), P(p["p2"])]],
+                       trend=[[int(t[p["jB"]]), P(p["b"])], [int(t[p["i_bd"]]), P(p["line"](p["i_bd"]))]],
+                       wedge_u=[[int(t[w["p0"]]), P(w["U"](w["p0"]))], [int(t[xi]), P(w["U"](xi))]],
+                       wedge_l=[[int(t[w["t0"]]), P(w["L"](w["t0"]))], [int(t[xi]), P(w["L"](xi))]],
+                       kl=kl, t_end=int(t[p["j_exit"]]))
+            f = dict(side="BUY" if up else "SELL", i=xi, entry=P(p["entry"]), sl=P(p["sl"]), t1=P(p["t1"]), t2=P(p["t2"]), rr=p["rr"],
+                     status=p["status"], kl=kl, geo=geo, jH3=p["jH3"])
+            if xi not in found or p["jH3"] > found[xi]["jH3"]:               # one setup per entry candle: keep the one whose last drive is the newest
+                found[xi] = f
+    return [found[i] for i in sorted(found)]
+
+
 def pa_levels(sym, tf, df, n_closed, sec, atr14):
     """Levels price action is read at: the chart's swing support / resistance (>= 2 touches, same levels as the Support/Resistance chip)
     + the previous day's high and low. Only levels inside the range of the last ~3 sessions, the 10 nearest to the price."""
@@ -1370,6 +1517,20 @@ def price_action(sym, tf):
                  fresh=(n_closed - 1 - i) <= 2, _r=PA_RANK[e["kind"]])
         if i not in best or x["_r"] > best[i]["_r"]:             # one marker per candle
             best[i] = x
+    try:                                                           # advanced setup: 3 drives + wedge (BUY / SELL), same 1H + 4H gate as the others
+        for p in drives3(df, n_closed, atr14):
+            i, buy = p["i"], p["side"] == "BUY"
+            if i < n_closed - 1 - D3_SHOW[tf]:
+                continue
+            if g is not None and int(g[i]) != (1 if buy else -1):
+                hidden += 1
+                continue
+            ts = int(df.time.iloc[i])
+            best[i] = dict(t=ts + SHIFT, time=fmt_sig_time(ts, sec), side=p["side"], kind="Drives3", lvl="KEY", level=round((p["kl"][0] + p["kl"][1]) / 2, 2),
+                           price=p["entry"], bar=round(float(df.low.iloc[i] if buy else df.high.iloc[i]), 2), sl=p["sl"], t1=p["t1"], t2=p["t2"],
+                           fresh=(n_closed - 1 - i) <= 2, _r=PA_RANK["Drives3"], status=p["status"], rr=p["rr"], d3=p["geo"])
+    except Exception as e:
+        print("drives3 note:", e)
     out = [best[i] for i in sorted(best)][-40:]
     for x in out:
         x.pop("_r", None)
@@ -2791,7 +2952,7 @@ h3{margin:0 0 10px;font-size:14px;font-weight:500;color:var(--st)}
     <div id="biasbox"></div>
     <div id="sigs"></div>
     <div class="how">
-      <p><b>BUY</b> (green arrow up) / <b>SELL</b> (red arrow down) = every Supertrend flip on a closed candle. All arrows look the same, but the Sim line, the Journal and the trade plans count only the confirmed ones: flip + EMA20 confirmation, and on the 15m chart also 1H + 4H both bullish (BUY) or both bearish (SELL). Signals come only after the candle closes. <b>Option Chain S&amp;R chip:</b> draws the Open Interest walls of the NSE option chain on the chart - red lines = resistance (strikes above the price with the most Call OI), green lines = support (strikes below the price with the most Put OI), purple dashed = max pain. Works for Nifty 50 and Bank Nifty and needs real NSE data; if NSE blocks the server it shows the last real data (with its time) or says it is not available - it never draws estimated walls. <b>Price Action chip:</b> looks for classic price action on the chart's own time frame (5m / 15m / 30m / 1h) at the chart's swing support / resistance (at least 2 touches) and the previous day high / low, not at the option-chain walls. <i>Rejection</i> = the candle touched the level, left a long wick and closed back; <i>Sweep</i> = it pushed through the level (fake breakout) and closed back; <i>Engulfing</i> = an engulfing candle at the level; <i>Retest</i> = the level was broken, price came back to it and held. Support = BUY (sell PE), resistance = SELL (sell CE). On the 15m chart only setups that agree with the 1H + 4H trend are shown. Entry = close of the setup candle, SL beyond the wick, T1 = 1R, T2 = 2R. The full list is in the <b>Price Action</b> tab. The <b>Plan 15m</b> tab is different: it enters only on a CHoCH (CHoCH up = BUY, CHoCH down = SELL).</p>
+      <p><b>BUY</b> (green arrow up) / <b>SELL</b> (red arrow down) = every Supertrend flip on a closed candle. All arrows look the same, but the Sim line, the Journal and the trade plans count only the confirmed ones: flip + EMA20 confirmation, and on the 15m chart also 1H + 4H both bullish (BUY) or both bearish (SELL). Signals come only after the candle closes. <b>Option Chain S&amp;R chip:</b> draws the Open Interest walls of the NSE option chain on the chart - red lines = resistance (strikes above the price with the most Call OI), green lines = support (strikes below the price with the most Put OI), purple dashed = max pain. Works for Nifty 50 and Bank Nifty and needs real NSE data; if NSE blocks the server it shows the last real data (with its time) or says it is not available - it never draws estimated walls. <b>Price Action chip:</b> looks for classic price action on the chart's own time frame (5m / 15m / 30m / 1h) at the chart's swing support / resistance (at least 2 touches) and the previous day high / low, not at the option-chain walls. <i>Rejection</i> = the candle touched the level, left a long wick and closed back; <i>Sweep</i> = it pushed through the level (fake breakout) and closed back; <i>Engulfing</i> = an engulfing candle at the level; <i>Retest</i> = the level was broken, price came back to it and held. Support = BUY (sell PE), resistance = SELL (sell CE). On the 15m chart only setups that agree with the 1H + 4H trend are shown. Entry = close of the setup candle, SL beyond the wick, T1 = 1R, T2 = 2R. <b>Advanced setup:</b> 3 Drives + Falling Wedge (SELL = 3 drives down + rising wedge): 3 higher highs, the rising trendline breaks, price returns to the key level, builds a falling wedge there and a long candle breaks out of it. The full list is in the <b>Price Action</b> tab. The <b>Plan 15m</b> tab is different: it enters only on a CHoCH (CHoCH up = BUY, CHoCH down = SELL).</p>
       <p><b>Fib tab:</b> Fibonacci levels (0.5 and 0.618 by default, you can change them) from the latest swing, for any time frame. The levels of the chart's time frame are also drawn on the chart as dashed yellow lines along the latest move (from its start to now). Use the <b>Fib</b> button above the chart to switch them on or off.</p>
       <p><b>Structure:</b> BOS = close breaks the last swing high/low (trend continues). CHoCH = break against the earlier trend (possible reversal). Dashed grey lines = latest unbroken swing high/low.</p>
       <p><b>Demand / Supply zones (inside Support/Resistance):</b> green box = demand: price stayed in a tight range (consolidation) and then jumped UP out of it, so buyers may defend it again. Red box = supply: tight range, then a big drop. The box is the consolidation range. Dim = price already came back once (tested). It disappears when a candle closes through it. Zones are <b>always taken from the 1-hour chart</b>, on every time frame (1m ... 1M). A zone shows <b>as soon as the breakout happens</b>, even while the 1-hour candle is still running (it is rechecked every 10 seconds). If that candle then falls back, the zone can disappear again.</p>
@@ -2839,7 +3000,8 @@ h3{margin:0 0 10px;font-size:14px;font-weight:500;color:var(--st)}
     <h3>Price Action</h3>
     <div id="pabig" style="font-size:13px;line-height:1.5"><span class="mu">Price Action: loading...</span></div>
     <div class="how"><p><b>How it works:</b> the time frame follows the Chart tab (5m, 15m, 30m, 1h). Levels = the chart's swing support / resistance (at least 2 touches) and the previous day high / low. Open the Chart tab and press the <b>Price Action</b> chip to see the arrows on the chart (press <b>Support/Resistance</b> too if you want the level lines). Only closed candles are used, so a setup never repaints.</p>
-    <p><b>Rejection</b> = long wick at the level and the candle closed back. <b>Sweep</b> = pushed a little through the level and closed back (fake breakout). <b>Engulfing</b> = a big candle swallows the previous one at the level. <b>Retest</b> = the level broke, price came back and it now holds from the other side.</p></div>
+    <p><b>Rejection</b> = long wick at the level and the candle closed back. <b>Sweep</b> = pushed a little through the level and closed back (fake breakout). <b>Engulfing</b> = a big candle swallows the previous one at the level. <b>Retest</b> = the level broke, price came back and it now holds from the other side.</p>
+    <p><b>3 Drives + Falling Wedge</b> (advanced): 1) price makes 3 higher highs (Drive 1, 2, 3) with 2 pullbacks that stop at the same area = the <b>key level / demand zone</b>; 2) the rising trendline under the drives breaks; 3) price falls back to the key level and builds a <b>falling wedge</b> there (lower highs, flat or lower lows, lines converging); 4) a <b>long green candle closes above the wedge</b> = BUY. SL just under the wedge low, T1 = Drive 2 high, T2 = Drive 3 high, at least 1:1.5 to T2. SELL is the mirror (3 lower lows, rising wedge at the key level, long red candle). On the chart it is drawn like the picture: D1 D2 D3, trendline, wedge lines, blue key-level box, green reward and red risk box.</p></div>
   </div></section>
   <section class="view" id="v_news"><div class="pad">
     <div class="scrollx" id="nseg" style="padding-left:0"></div>
@@ -3238,16 +3400,27 @@ setInterval(() => { if (showOS && view === 'chart') loadOS(); }, 30000);
 if (showOS) setTimeout(loadOS, 1500);
 /* ---------- Price Action at the chart's own support / resistance + previous day high / low: rejection / sweep / engulfing / retest ---------- */
 let showPA = ls('pa', '0') === '1', paSeries = [], paLines = [], paKey = '', lastPA = null;
-const PAS = {Rejection: 'Rej', Sweep: 'Sweep', Engulfing: 'Engulf', Retest: 'Retest'};
+const PAS = {Rejection: 'Rej', Sweep: 'Sweep', Engulfing: 'Engulf', Retest: 'Retest', Drives3: '3 Drives'};
 const PAN = {Rejection: 'rejection (long wick, closed back)', Sweep: 'fake breakout (swept the level, closed back)', Engulfing: 'engulfing candle', Retest: 'retest of a broken level (it was broken, price came back and it now holds from the other side)'};
-function paName(l){ return l === 'PDH' ? 'previous day high' : l === 'PDL' ? 'previous day low' : 'S/R'; }
+function paName(l){ return l === 'PDH' ? 'previous day high' : l === 'PDL' ? 'previous day low' : l === 'KEY' ? 'key level' : 'S/R'; }
 function paNear(z){ return z ? paName(z.lvl) + ' ' + fmt(z.level) : ''; }
 function clearPA(){
   paSeries.forEach(x => { try { chart.removeSeries(x); } catch(e){} }); paSeries = [];
   paLines.forEach(x => { try { candles.removePriceLine(x); } catch(e){} }); paLines = []; paKey = '';
 }
+const D3ST = {open: 'Trade is on (no SL / target hit yet)', stopped: 'SL hit', t1: 'T1 hit', t2: 'T2 hit (full target)'};
+function paRow3(e){
+  const buy = e.side === 'BUY', col = buy ? '#00a152' : '#d50000', g = e.d3 || {}, dr = g.drives || [], kl = g.kl || [e.level, e.level];
+  return '<div style="margin-top:10px;padding:6px 8px;border-left:3px solid ' + col + '"><b style="color:' + col + '">' + e.side + (buy ? ' (sell PE)' : ' (sell CE)') + '</b> ' + e.time
+    + ' - <b>3 drives ' + (buy ? 'up + falling wedge' : 'down + rising wedge') + '</b>' + (e.fresh ? ' <b style="color:var(--or)">NEW</b>' : '')
+    + '<br><span class="mu">3 ' + (buy ? 'higher highs' : 'lower lows') + ' (' + dr.map((d, i) => 'D' + (i + 1) + ' ' + fmt(d[1])).join(' | ') + '), the ' + (buy ? 'rising' : 'falling') + ' trendline broke, price came back to the key level '
+    + fmt(kl[0]) + ' - ' + fmt(kl[1]) + ', made a ' + (buy ? 'falling' : 'rising') + ' wedge there and a long ' + (buy ? 'green' : 'red') + ' candle broke out of the wedge.</span>'
+    + '<br><span class="mu">Entry ' + fmt(e.price) + ' | SL ' + fmt(e.sl) + ' | T1 ' + fmt(e.t1) + ' (Drive 2) | T2 ' + fmt(e.t2) + ' (Drive 3) | RR 1:' + e.rr + '</span>'
+    + '<br><b>' + (D3ST[e.status] || e.status) + '</b></div>';
+}
 function paRows(j, n){
   return (j.events || []).slice(-n).reverse().map(e => {
+    if (e.kind === 'Drives3') return paRow3(e);
     const buy = e.side === 'BUY', col = buy ? '#00a152' : '#d50000';
     return '<div style="margin-top:8px"><b style="color:' + col + '">' + e.side + (buy ? ' (sell PE)' : ' (sell CE)') + '</b> ' + e.time + ' - ' + PAN[e.kind] + ' at ' + paName(e.lvl) + ' ' + fmt(e.level)
       + (e.fresh ? ' <b style="color:var(--or)">NEW</b>' : '') + '<br><span class="mu">Entry ' + fmt(e.price) + ' | SL ' + fmt(e.sl) + ' | T1 ' + fmt(e.t1) + ' | T2 ' + fmt(e.t2) + '</span></div>';
@@ -3276,7 +3449,7 @@ function drawPA(j){
   if (j.tf !== tf){ clearPA(); box.innerHTML = '<span class="mu">Price Action: loading...</span>'; return; }
   const nr = j.near_res, ns = j.near_sup, ev = (j.events || []).slice(-1)[0];       // chart keeps one short line only, the list is in the Price Action tab
   box.innerHTML = '<span class="mu">Price Action: ' + (nr ? 'level above ' + paNear(nr) : '') + (nr && ns ? ' | ' : '') + (ns ? 'level below ' + paNear(ns) : '') + '</span>'
-    + (ev ? ' <span class="mu">| last:</span> <b style="color:' + (ev.side === 'BUY' ? '#00a152' : '#d50000') + '">' + ev.side + '</b> <span class="mu">' + ev.time + ' ' + PAS[ev.kind] + ' ' + ev.lvl + '</span>' + (ev.fresh ? ' <b style="color:var(--or)">NEW</b>' : '') : '')
+    + (ev ? ' <span class="mu">| last:</span> <b style="color:' + (ev.side === 'BUY' ? '#00a152' : '#d50000') + '">' + ev.side + '</b> <span class="mu">' + ev.time + ' ' + (ev.kind === 'Drives3' ? PAS[ev.kind] : PAS[ev.kind] + ' ' + ev.lvl) + '</span>' + (ev.fresh ? ' <b style="color:var(--or)">NEW</b>' : '') : '')
     + ' <a onclick="setView(\'pa\')" style="color:var(--bl);cursor:pointer;white-space:nowrap">All setups &rsaquo;</a>';
   const key = JSON.stringify([sym, tf, j.events]);
   if (key === paKey) return;
@@ -3287,9 +3460,27 @@ function drawPA(j){
     const m = chart.addLineSeries({color: 'rgba(0,0,0,0)', lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, autoscaleInfoProvider: () => null});
     m.setData(evs.map(e => ({time: e.t, value: e.bar})));
     m.setMarkers(evs.map(e => ({time: e.t, position: e.side === 'BUY' ? 'belowBar' : 'aboveBar', color: e.side === 'BUY' ? '#00c853' : '#ff1744',
-      shape: e.side === 'BUY' ? 'arrowUp' : 'arrowDown', text: PAS[e.kind] + ' ' + e.lvl})));
+      shape: e.side === 'BUY' ? 'arrowUp' : 'arrowDown', text: e.kind === 'Drives3' ? '3D ' + e.side : PAS[e.kind] + ' ' + e.lvl})));
     paSeries.push(m);
   }
+  const g3 = (j.events || []).filter(e => e.kind === 'Drives3' && e.d3).slice(-2);          // draw the latest two 3-drives setups like the picture: drives, trendline, wedge, key level, reward / risk
+  g3.forEach((e, idx) => {
+    const g = e.d3, buy = e.side === 'BUY', te = e.t, tx = g.t_end > te ? g.t_end : te;
+    const ln = (pts, col, st) => { const s = chart.addLineSeries({color: col, lineWidth: 1, lineStyle: st, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, autoscaleInfoProvider: () => null});
+      s.setData(pts.map(p => ({time: p[0], value: p[1]}))); paSeries.push(s); return s; };
+    const d = ln(g.drives, 'rgba(0,0,0,0)', 0);                                              // invisible line that only carries the D1 D2 D3 labels
+    d.setMarkers(g.drives.map((p, i) => ({time: p[0], position: buy ? 'aboveBar' : 'belowBar', color: '#7e57c2', shape: 'circle', text: 'D' + (i + 1)})));
+    ln(g.trend, 'rgba(126,87,194,.9)', 0);                                                    // rising (BUY) / falling (SELL) trendline that breaks
+    ln(g.wedge_u, 'rgba(33,150,243,.95)', 2); ln(g.wedge_l, 'rgba(33,150,243,.95)', 2);        // the wedge
+    zone(g.demand[0][0], tx, g.kl[0], g.kl[1], '33,150,243', 0.12, 'Key level', 'rgba(33,150,243,.45)', paSeries);
+    if (tx > te){
+      zone(te, tx, Math.min(e.price, e.t2), Math.max(e.price, e.t2), '46,158,79', 0.18, '', 'rgba(46,158,79,0)', paSeries);   // reward
+      zone(te, tx, Math.min(e.price, e.sl), Math.max(e.price, e.sl), '223,81,76', 0.18, '', 'rgba(223,81,76,0)', paSeries);   // risk
+    }
+    if (idx === g3.length - 1 && e.status === 'open')
+      [['3D SL', e.sl, '#df514c'], ['3D T1', e.t1, '#4caf50'], ['3D T2', e.t2, '#4caf50']].forEach(a =>
+        paLines.push(candles.createPriceLine({price: a[1], color: a[2], lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: a[0]})));
+  });
 }
 function togglePA(){ showPA = !showPA; ss('pa', showPA ? '1' : '0'); paKey = ''; if (showPA && !lastPA) loadPA(); drawPA(lastPA); }
 async function loadPA(){
@@ -3899,7 +4090,7 @@ function applyLast(L, ws){
   $('st').innerHTML = 'Supertrend: <b class="' + (L.st === 'GREEN' ? 'up' : 'dn') + '">' + L.st + '</b>';
   $('ema').textContent = 'EMA20: ' + L.ema.toFixed(2);
   $('mkt').innerHTML = 'Market <b class="' + (L.market === 'OPEN' ? 'up' : '') + '">' + L.market + '</b>';
-  $('upd').textContent = '| updated ' + L.time + (L.lag != null ? ' | price is ' + L.lag + ' s old at Yahoo' : ' (Yahoo data, may be delayed)') + (dispErr ? ' | display problem: ' + dispErr : '') + ' | build pa3';
+  $('upd').textContent = '| updated ' + L.time + (L.lag != null ? ' | price is ' + L.lag + ' s old at Yahoo' : ' (Yahoo data, may be delayed)') + (dispErr ? ' | display problem: ' + dispErr : '') + ' | build pa4';
   document.title = nm(ws) + ' ' + fmt(L.price);
 }
 async function tickLive(){

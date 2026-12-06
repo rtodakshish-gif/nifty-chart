@@ -1317,6 +1317,7 @@ D3_MAX_BARS = 120        # the entry must come within this many candles after dr
 D3_WEDGE_BARS = (8, 80)  # length of the wedge in candles
 D3_MIN_RR = 1.5          # T2 (drive 3 high) must pay at least this many R
 D3_SHOW = {k: 3 * v for k, v in OC_PA_BARS.items()}          # entries of the last ~9 sessions are listed
+D3_SHOW_BARS = [10 ** 9]                                       # (placeholder, replaced per call: how old drive 3 may be for a FORMING setup)
 
 
 def _d3_wedge(h, l, s0, s1, a):
@@ -1376,17 +1377,26 @@ def _d3_scan_up(o, h, l, c, atr, n_closed):
         if p1 < line(jP1) - 0.3 * a:                                        # the first demand low must sit on / above the rising line
             continue
         kl_lo, kl_hi = min(p1, p2) - 0.3 * a, max(p1, p2) + 0.3 * a
-        i_bd = None
+        i_bd, dead = None, False
         for i in range(jH3 + 1, min(n_closed, jH3 + D3_MAX_BARS)):
             if h[i] > h3 + 0.1 * a:                                         # a new high: drive 3 was not the last drive
+                dead = True
                 break
             if c[i] < line(i):                                              # first close below the rising trendline
                 i_bd = i
                 break
-        if i_bd is None:
+        if dead:
             continue
+        base = dict(jB=jB, jH1=jH1, jP1=jP1, jH2=jH2, jP2=jP2, jH3=jH3, b=b, h1=h1, p1=p1, h2=h2, p2=p2, h3=h3, kl=(kl_lo, kl_hi), line=line)
+        alive = (n_closed - 1 - jH3) <= min(D3_MAX_BARS, D3_SHOW_BARS[0])
+        if i_bd is None:
+            if alive:                                                       # 3 drives are done, the trendline has not broken yet
+                out.append(dict(base, stage="drives", i_bd=None, i=None))
+            continue
+        failed, done = False, False
         for i in range(i_bd + 1, min(n_closed, jH3 + D3_MAX_BARS + 1)):
             if c[i] < kl_lo - 0.75 * a or c[i] >= h3:                       # key level lost, or everything recovered without a wedge entry
+                failed = True
                 break
             a_i = float(atr[i])
             body, rng = c[i] - o[i], h[i] - l[i]
@@ -1422,36 +1432,51 @@ def _d3_scan_up(o, h, l, c, atr, n_closed):
                     break
                 if h[m] >= t1_:
                     status = "t1"
-            out.append(dict(jB=jB, jH1=jH1, jP1=jP1, jH2=jH2, jP2=jP2, jH3=jH3, i_bd=i_bd, i=i, b=b, h1=h1, p1=p1, h2=h2, p2=p2, h3=h3,
-                            kl=(kl_lo, kl_hi), line=line, wedge=w, entry=entry, sl=sl, t1=t1_, t2=t2_, rr=round((t2_ - entry) / risk, 2),
-                            status=status, j_exit=j_exit))
+            out.append(dict(base, i_bd=i_bd, i=i, wedge=w, entry=entry, sl=sl, t1=t1_, t2=t2_, rr=round((t2_ - entry) / risk, 2),
+                            status=status, j_exit=j_exit, stage="entry"))
+            done = True
             break
+        if not done and not failed and alive:                               # still forming: trendline broke; is price back at the key level (wedge stage)?
+            out.append(dict(base, stage="wedge" if l[i_bd:n_closed].min() <= kl_hi else "breakdown", i_bd=i_bd, i=None))
     return out
 
 
-def drives3(df, n_closed, atr):
-    """All 3-drives + wedge setups (BUY and SELL) on the closed candles, with the geometry to draw them (prices real, times = chart times)."""
+def drives3_all(df, n_closed, atr, max_age=120):
+    """(complete setups, forming setups). Complete = entry candle found (geometry + SL / T1 / T2 + replay status).
+    Forming = 3 drives exist and the pattern is alive but the entry is not there yet: stage drives -> breakdown -> wedge."""
     o, h, l, c = (df[k].values.astype(float) for k in ("open", "high", "low", "close"))
     t = df["time"].astype("int64").values + SHIFT
-    found = {}
+    D3_SHOW_BARS[0] = int(max_age)
+    found, forming = {}, {}
     for up in (True, False):
         s = 1.0 if up else -1.0
         oo, hh, ll, cc = (o, h, l, c) if up else (-o, -l, -h, -c)           # the bearish pattern = the bullish one on mirrored prices
         for p in _d3_scan_up(oo, hh, ll, cc, atr, n_closed):
             P = lambda v, s=s: round(s * float(v), 2)
-            w, xi = p["wedge"], p["i"]
             kl = sorted([P(p["kl"][0]), P(p["kl"][1])])
+            side = "BUY" if up else "SELL"
             geo = dict(drives=[[int(t[p[j]]), P(p[v])] for j, v in (("jH1", "h1"), ("jH2", "h2"), ("jH3", "h3"))],
-                       demand=[[int(t[p["jP1"]]), P(p["p1"])], [int(t[p["jP2"]]), P(p["p2"])]],
-                       trend=[[int(t[p["jB"]]), P(p["b"])], [int(t[p["i_bd"]]), P(p["line"](p["i_bd"]))]],
+                       demand=[[int(t[p["jP1"]]), P(p["p1"])], [int(t[p["jP2"]]), P(p["p2"])]], kl=kl)
+            if p["stage"] != "entry":
+                last = n_closed - 1
+                geo.update(trend=[[int(t[p["jB"]]), P(p["b"])], [int(t[last]), P(p["line"](last))]], t_end=int(t[last]))
+                f = dict(side=side, stage=p["stage"], kl=kl, geo=geo, jH3=p["jH3"])
+                if side not in forming or p["jH3"] > forming[side]["jH3"]:   # only the newest forming setup per side
+                    forming[side] = f
+                continue
+            w, xi = p["wedge"], p["i"]
+            geo.update(trend=[[int(t[p["jB"]]), P(p["b"])], [int(t[p["i_bd"]]), P(p["line"](p["i_bd"]))]],
                        wedge_u=[[int(t[w["p0"]]), P(w["U"](w["p0"]))], [int(t[xi]), P(w["U"](xi))]],
-                       wedge_l=[[int(t[w["t0"]]), P(w["L"](w["t0"]))], [int(t[xi]), P(w["L"](xi))]],
-                       kl=kl, t_end=int(t[p["j_exit"]]))
-            f = dict(side="BUY" if up else "SELL", i=xi, entry=P(p["entry"]), sl=P(p["sl"]), t1=P(p["t1"]), t2=P(p["t2"]), rr=p["rr"],
+                       wedge_l=[[int(t[w["t0"]]), P(w["L"](w["t0"]))], [int(t[xi]), P(w["L"](xi))]], t_end=int(t[p["j_exit"]]))
+            f = dict(side=side, i=xi, entry=P(p["entry"]), sl=P(p["sl"]), t1=P(p["t1"]), t2=P(p["t2"]), rr=p["rr"],
                      status=p["status"], kl=kl, geo=geo, jH3=p["jH3"])
             if xi not in found or p["jH3"] > found[xi]["jH3"]:               # one setup per entry candle: keep the one whose last drive is the newest
                 found[xi] = f
-    return [found[i] for i in sorted(found)]
+    return [found[i] for i in sorted(found)], list(forming.values())
+
+
+def drives3(df, n_closed, atr):
+    return drives3_all(df, n_closed, atr)[0]
 
 
 def pa_levels(sym, tf, df, n_closed, sec, atr14):
@@ -1500,7 +1525,7 @@ def price_action(sym, tf):
     levels = [(p, t, n) for p, n, _ in lv for t in ("R", "S")]
     evs, atr = _pa_events(df, n_closed, levels, max(1, n_closed - OC_PA_BARS[tf]))
     g = gate_for(df, tf, sym)
-    against, best = 0, {}
+    against, best, d3_forming = 0, {}, []
     for e in evs:
         i, buy = e["i"], e["side"] == "BUY"
         vs = g is not None and int(g[i]) != (1 if buy else -1)          # 1H + 4H do not agree with this side: still shown, flagged "against the trend"
@@ -1517,7 +1542,8 @@ def price_action(sym, tf):
         if i not in best or x["_r"] > best[i]["_r"]:             # one marker per candle
             best[i] = x
     try:                                                           # advanced setup: 3 drives + wedge (BUY / SELL), flagged against-trend by the 1H + 4H filter like the others
-        for p in drives3(df, n_closed, atr14):
+        d3_done, d3_forming = drives3_all(df, n_closed, atr14, min(D3_MAX_BARS, D3_SHOW[tf]))
+        for p in d3_done:
             i, buy = p["i"], p["side"] == "BUY"
             if i < n_closed - 1 - D3_SHOW[tf]:
                 continue
@@ -1527,7 +1553,10 @@ def price_action(sym, tf):
             best[i] = dict(t=ts + SHIFT, time=fmt_sig_time(ts, sec), side=p["side"], kind="Drives3", lvl="KEY", level=round((p["kl"][0] + p["kl"][1]) / 2, 2),
                            price=p["entry"], bar=round(float(df.low.iloc[i] if buy else df.high.iloc[i]), 2), sl=p["sl"], t1=p["t1"], t2=p["t2"],
                            fresh=(n_closed - 1 - i) <= 2, _r=PA_RANK["Drives3"], status=p["status"], rr=p["rr"], d3=p["geo"], against=bool(vs))
+        for f in d3_forming:                                       # 3 drives exist, entry not there yet: shown so you can see the pattern building
+            f["against"] = bool(g is not None and int(g[n_closed - 1]) != (1 if f["side"] == "BUY" else -1))
     except Exception as e:
+        d3_forming = []
         print("drives3 note:", e)
     out = [best[i] for i in sorted(best)][-40:]
     for x in out:
@@ -1537,7 +1566,7 @@ def price_action(sym, tf):
     below = sorted([(p, n) for p, n, _ in lv if p < px_now], reverse=True)
     near = lambda z: dict(lvl=z[1], level=round(z[0], 2), dist=round(abs(z[0] - px_now), 1)) if z else None
     return dict(ok=True, tf=tf, src=("%s swing support/resistance" % ("1H" if src == SR_TF else src)) + " + previous day high/low",
-                price=round(px_now, 2), levels=[dict(lvl=n, level=round(p, 2), touches=t) for p, n, t in lv], events=out, against=against,
+                price=round(px_now, 2), levels=[dict(lvl=n, level=round(p, 2), touches=t) for p, n, t in lv], events=out, against=against, forming=d3_forming, d3_sessions=3,
                 gated=g is not None, near_res=near(above[0] if above else None), near_sup=near(below[0] if below else None))
 
 
@@ -3425,6 +3454,18 @@ function paRows(j, n){
       + (e.fresh ? ' <b style="color:var(--or)">NEW</b>' : '') + (e.against ? PAVS : '') + '<br><span class="mu">Entry ' + fmt(e.price) + ' | SL ' + fmt(e.sl) + ' | T1 ' + fmt(e.t1) + ' | T2 ' + fmt(e.t2) + '</span></div>';
   }).join('');
 }
+const D3STAGE = {drives: 'the 3 drives are done - waiting for the TRENDLINE to break', breakdown: 'the trendline broke - waiting for price to come back to the KEY LEVEL',
+  wedge: 'price is at the key level - waiting for the WEDGE and a long candle closing out of it'};
+function paForming(j){
+  const f = j.forming || [], done = (j.events || []).some(e => e.kind === 'Drives3');
+  if (!f.length) return '<div style="margin-top:8px" class="mu">3 Drives + Wedge: ' + (done ? 'no new 3-drives structure is forming.' : 'nothing forming and no complete setup in the last 9 sessions (it needs 3 higher highs / lower lows first).') + '</div>';
+  return f.map(e => {
+    const buy = e.side === 'BUY', col = buy ? '#00a152' : '#d50000', dr = (e.geo || {}).drives || [], kl = e.kl || [0, 0];
+    return '<div style="margin-top:10px;padding:6px 8px;border-left:3px dashed ' + col + '"><b style="color:' + col + '">3 Drives ' + (buy ? 'up' : 'down') + ' - FORMING (' + e.side + ' idea)</b>' + (e.against ? PAVS : '')
+      + '<br><span class="mu">' + dr.map((d, i) => 'D' + (i + 1) + ' ' + fmt(d[1])).join(' | ') + ' | key level ' + fmt(kl[0]) + ' - ' + fmt(kl[1]) + '</span>'
+      + '<br>' + (D3STAGE[e.stage] || e.stage) + '. <span class="mu">Entry only after a long ' + (buy ? 'green' : 'red') + ' candle closes ' + (buy ? 'above' : 'below') + ' the ' + (buy ? 'falling' : 'rising') + ' wedge.</span></div>';
+  }).join('');
+}
 function paBig(j){                                                  // the full list for the Price Action tab
   if (!j) return '<span class="mu">Price Action: loading...</span>';
   if (!j.ok) return '<span style="color:var(--or)">Price Action: ' + (j.why || 'not available') + '</span>';
@@ -3432,7 +3473,7 @@ function paBig(j){                                                  // the full 
   const nr = j.near_res, ns = j.near_sup;
   return '<span class="mu">' + (LBL[tf] || tf) + ' chart | levels: ' + j.src + '</span>'
     + '<br><span class="mu">Price ' + fmt(j.price) + (nr ? ' | level above: ' + paNear(nr) + ' (+' + nr.dist + ')' : '') + (ns ? ' | level below: ' + paNear(ns) + ' (-' + ns.dist + ')' : '') + '</span>'
-    + (paRows(j, 12) || '<div style="margin-top:8px" class="mu">No price-action setup at the levels in the last 3 sessions.</div>')
+    + paForming(j) + (paRows(j, 12) || '<div style="margin-top:8px" class="mu">No price-action setup at the levels in the last 3 sessions.</div>')
     + '<div class="mu" style="margin-top:10px">' + (j.gated ? '1H + 4H filter ON: setups that go against the 1H + 4H trend are still listed but marked' + (j.against ? ' (' + j.against + ' of them) and drawn grey on the chart.' : '.')
       : 'The 1H + 4H filter is applied on the 15m chart only; here every setup is shown.')
     + ' BUY at a support level = sell PE, SELL at a resistance level = sell CE. Wait for the candle to CLOSE; SL is beyond the wick, T1 = 1R, T2 = 2R.</div>';
@@ -3448,9 +3489,9 @@ function drawPA(j){
   if (j.tf !== tf){ clearPA(); box.innerHTML = '<span class="mu">Price Action: loading...</span>'; return; }
   const nr = j.near_res, ns = j.near_sup, ev = (j.events || []).slice(-1)[0];       // chart keeps one short line only, the list is in the Price Action tab
   box.innerHTML = '<span class="mu">Price Action: ' + (nr ? 'level above ' + paNear(nr) : '') + (nr && ns ? ' | ' : '') + (ns ? 'level below ' + paNear(ns) : '') + '</span>'
-    + (!ev ? ' <span class="mu">| no setup in the last 3 sessions</span>' : '') + (ev ? ' <span class="mu">| last:</span> <b style="color:' + (ev.against ? '#9e9e9e' : ev.side === 'BUY' ? '#00a152' : '#d50000') + '">' + ev.side + '</b> <span class="mu">' + ev.time + ' ' + (ev.kind === 'Drives3' ? PAS[ev.kind] : PAS[ev.kind] + ' ' + ev.lvl) + '</span>' + (ev.against ? ' <span style="color:var(--or)">vs trend</span>' : '') + (ev.fresh ? ' <b style="color:var(--or)">NEW</b>' : '') : '')
+    + (!ev ? ' <span class="mu">| no setup in the last 3 sessions</span>' : '') + ((j.forming || []).length ? ' <span class="mu">| 3 Drives forming:</span> <b style="color:' + (j.forming[0].side === 'BUY' ? '#00a152' : '#d50000') + '">' + j.forming[0].side + ' idea</b>' : '') + (ev ? ' <span class="mu">| last:</span> <b style="color:' + (ev.against ? '#9e9e9e' : ev.side === 'BUY' ? '#00a152' : '#d50000') + '">' + ev.side + '</b> <span class="mu">' + ev.time + ' ' + (ev.kind === 'Drives3' ? PAS[ev.kind] : PAS[ev.kind] + ' ' + ev.lvl) + '</span>' + (ev.against ? ' <span style="color:var(--or)">vs trend</span>' : '') + (ev.fresh ? ' <b style="color:var(--or)">NEW</b>' : '') : '')
     + ' <a onclick="setView(\'pa\')" style="color:var(--bl);cursor:pointer;white-space:nowrap">All setups &rsaquo;</a>';
-  const key = JSON.stringify([sym, tf, j.events]);
+  const key = JSON.stringify([sym, tf, j.events, j.forming]);
   if (key === paKey) return;
   clearPA(); paKey = key;                                          // only the arrows are drawn: the levels themselves are the Support/Resistance chip
   const byT = new Map(); (j.events || []).forEach(e => { if (!byT.has(e.t)) byT.set(e.t, e); });
@@ -3462,6 +3503,16 @@ function drawPA(j){
       shape: e.side === 'BUY' ? 'arrowUp' : 'arrowDown', text: e.kind === 'Drives3' ? '3D ' + e.side : PAS[e.kind] + ' ' + e.lvl})));
     paSeries.push(m);
   }
+  (j.forming || []).forEach(e => {                                                           // a 3-drives setup that is still building: drives, trendline, key level (no entry yet)
+    const g = e.geo, buy = e.side === 'BUY', last = g.t_end;
+    const d = chart.addLineSeries({color: 'rgba(0,0,0,0)', lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, autoscaleInfoProvider: () => null});
+    d.setData(g.drives.map(p => ({time: p[0], value: p[1]})));
+    d.setMarkers(g.drives.map((p, i) => ({time: p[0], position: buy ? 'aboveBar' : 'belowBar', color: '#7e57c2', shape: 'circle', text: 'D' + (i + 1)})));
+    paSeries.push(d);
+    const tl = chart.addLineSeries({color: 'rgba(126,87,194,.9)', lineWidth: 1, lineStyle: 0, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, autoscaleInfoProvider: () => null});
+    tl.setData(g.trend.map(p => ({time: p[0], value: p[1]}))); paSeries.push(tl);
+    if (last > g.demand[0][0]) zone(g.demand[0][0], last, g.kl[0], g.kl[1], '33,150,243', 0.12, 'Key level', 'rgba(33,150,243,.45)', paSeries);
+  });
   const g3 = (j.events || []).filter(e => e.kind === 'Drives3' && e.d3).slice(-2);          // draw the latest two 3-drives setups like the picture: drives, trendline, wedge, key level, reward / risk
   g3.forEach((e, idx) => {
     const g = e.d3, buy = e.side === 'BUY', te = e.t, tx = g.t_end > te ? g.t_end : te;
@@ -4089,7 +4140,7 @@ function applyLast(L, ws){
   $('st').innerHTML = 'Supertrend: <b class="' + (L.st === 'GREEN' ? 'up' : 'dn') + '">' + L.st + '</b>';
   $('ema').textContent = 'EMA20: ' + L.ema.toFixed(2);
   $('mkt').innerHTML = 'Market <b class="' + (L.market === 'OPEN' ? 'up' : '') + '">' + L.market + '</b>';
-  $('upd').textContent = '| updated ' + L.time + (L.lag != null ? ' | price is ' + L.lag + ' s old at Yahoo' : ' (Yahoo data, may be delayed)') + (dispErr ? ' | display problem: ' + dispErr : '') + ' | build pa5';
+  $('upd').textContent = '| updated ' + L.time + (L.lag != null ? ' | price is ' + L.lag + ' s old at Yahoo' : ' (Yahoo data, may be delayed)') + (dispErr ? ' | display problem: ' + dispErr : '') + ' | build pa6';
   document.title = nm(ws) + ' ' + fmt(L.price);
 }
 async function tickLive(){

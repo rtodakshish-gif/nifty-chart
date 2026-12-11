@@ -1234,342 +1234,6 @@ def oc_sr(sym):
                 note=j.get("note"))
 
 
-# ---------------- Price Action at the chart's own support / resistance (swing S/R + previous day high / low) ----------------
-OC_PA_BARS = {"5m": 225, "15m": 78, "30m": 39, "1h": 21}      # about the last 3 sessions of each time frame
-PA_RANK = {"Drives3": 5, "Retest": 4, "Sweep": 3, "Engulfing": 2, "Rejection": 1}          # when one candle fits two names (a level is read from both sides), the strongest name is kept
-
-
-def _pa_events(df, n_closed, levels, start):
-    """Price-action setups on CLOSED candles at a level. levels = [(price, "R" or "S", name)] (a level is given as both: the candle itself decides the side).
-    Resistance (R) -> SELL setups, support (S) -> BUY setups:
-      Sweep      = the candle pushed THROUGH the level (a little) and closed back on the right side (fake breakout / stop hunt)
-      Engulfing  = a candle that engulfs the previous one at the level, closing back below (R) / above (S) it
-      Rejection  = the candle touched the level and left a long wick (>= half the candle, >= 2x the body), closed back
-      Retest     = the level was broken with a close beyond it, price came back to it within 8 candles and held (R becomes support -> BUY, S becomes resistance -> SELL)
-    Returns (events sorted by candle, atr14 array)."""
-    o, h, l, c = (df[k].values.astype(float) for k in ("open", "high", "low", "close"))
-    tr = pd.concat([df.high - df.low, (df.high - df.close.shift()).abs(), (df.low - df.close.shift()).abs()], axis=1).max(axis=1)
-    atr = tr.rolling(14, min_periods=1).mean().values
-    found = {}                                                   # (candle, side, wall) -> the strongest setup
-
-    def put(i, side, kind, name, L, ext):
-        k = (i, side, name)
-        old = found.get(k)
-        if old is None or PA_RANK[kind] > PA_RANK[old["kind"]]:
-            found[k] = dict(i=i, side=side, kind=kind, lvl=name, level=float(L), ext=float(ext))
-
-    for L, typ, name in levels:
-        pend = None                                              # (candle of the first close beyond the wall) while we wait for the retest
-        for i in range(max(start, 1), n_closed):
-            a = max(float(atr[i]), 1e-6)
-            tol, rng = 0.3 * a, max(h[i] - l[i], 1e-6)
-            body = abs(c[i] - o[i])
-            ref = c[max(i - 3, 0)]                               # where price was a few candles ago: a ceiling is approached from below, a floor from above
-            if typ == "R":                                       # a ceiling: sell when price is pushed back down
-                top, up_w = max(h[i], h[i - 1]), h[i] - max(o[i], c[i])
-                if L + 0.05 * a < h[i] <= L + 1.5 * a and c[i] < L and c[i] <= l[i] + 0.6 * rng and ref < L:
-                    put(i, "SELL", "Sweep", name, L, h[i])
-                if L - tol <= top <= L + 1.5 * a and c[i] < L and c[i - 1] > o[i - 1] and c[i] < o[i] and c[i] < o[i - 1] and o[i] >= c[i - 1] and ref < L:
-                    put(i, "SELL", "Engulfing", name, L, top)
-                if L - tol <= h[i] <= L + 0.05 * a and c[i] < L and up_w >= 0.5 * rng and up_w >= 2 * body and ref < L:
-                    put(i, "SELL", "Rejection", name, L, h[i])
-                if pend is not None:
-                    if i - pend > 8 or c[i] < L - 0.15 * a:
-                        pend = None
-                    elif l[i] <= L + tol and c[i] > L:
-                        put(i, "BUY", "Retest", name, L, l[i])
-                        pend = None
-                if pend is None and c[i] > L + 0.15 * a and c[i - 1] <= L + 0.15 * a:
-                    pend = i
-            else:                                                # a floor: buy when price is pushed back up
-                bot, lo_w = min(l[i], l[i - 1]), min(o[i], c[i]) - l[i]
-                if L - 1.5 * a <= l[i] < L - 0.05 * a and c[i] > L and c[i] >= h[i] - 0.6 * rng and ref > L:
-                    put(i, "BUY", "Sweep", name, L, l[i])
-                if L - 1.5 * a <= bot <= L + tol and c[i] > L and c[i - 1] < o[i - 1] and c[i] > o[i] and c[i] > o[i - 1] and o[i] <= c[i - 1] and ref > L:
-                    put(i, "BUY", "Engulfing", name, L, bot)
-                if L - 0.05 * a <= l[i] <= L + tol and c[i] > L and lo_w >= 0.5 * rng and lo_w >= 2 * body and ref > L:
-                    put(i, "BUY", "Rejection", name, L, l[i])
-                if pend is not None:
-                    if i - pend > 8 or c[i] > L + 0.15 * a:
-                        pend = None
-                    elif h[i] >= L - tol and c[i] < L:
-                        put(i, "SELL", "Retest", name, L, h[i])
-                        pend = None
-                if pend is None and c[i] < L - 0.15 * a and c[i - 1] >= L - 0.15 * a:
-                    pend = i
-    evs, last = [], {}
-    for e in sorted(found.values(), key=lambda x: (x["i"], x["lvl"])):
-        k = (e["side"], e["lvl"])
-        if k in last and e["i"] - last[k] <= 3:                  # the same wall and side again within 3 candles: one setup is enough
-            continue
-        last[k] = e["i"]
-        evs.append(e)
-    return evs, atr
-
-
-# ---------- Advanced price action: 3 Drives + Falling Wedge (BUY) / 3 Drives down + Rising Wedge (SELL) ----------
-D3_PIVOT = 3             # candles each side of a drive top / demand low
-D3_MIN_STEP = 0.3        # every drive must top the previous one by this many ATR
-D3_MIN_PULL = 0.8        # every pullback must be at least this many ATR deep
-D3_ZONE_TOL = 1.0        # the two demand lows (= the key level) must sit within this many ATR of each other
-D3_MIN_HEIGHT = 3.0      # base low -> drive 3 must be at least this many ATR
-D3_MAX_BARS = 120        # the entry must come within this many candles after drive 3
-D3_WEDGE_BARS = (8, 80)  # length of the wedge in candles
-D3_MIN_RR = 1.5          # T2 (drive 3 high) must pay at least this many R
-D3_SHOW = {k: 3 * v for k, v in OC_PA_BARS.items()}          # entries of the last ~9 sessions are listed
-D3_SHOW_BARS = [10 ** 9]                                       # (placeholder, replaced per call: how old drive 3 may be for a FORMING setup)
-
-
-def _d3_wedge(h, l, s0, s1, a):
-    """Falling wedge inside candles s0..s1: lower highs (upper line) and flat / lower lows (lower line) that converge."""
-    n = s1 - s0 + 1
-    if n < D3_WEDGE_BARS[0] or n > D3_WEDGE_BARS[1]:
-        return None
-    pk, tr = [], []
-    for j in range(s0 + 2, s1 - 1):
-        if h[j] >= h[j - 2:j + 3].max() and (not pk or j - pk[-1] > 2):
-            pk.append(j)
-        if l[j] <= l[j - 2:j + 3].min() and (not tr or j - tr[-1] > 2):
-            tr.append(j)
-    if len(pk) < 2 or len(tr) < 2:
-        return None
-    p0, p1, t0, t1 = pk[0], pk[-1], tr[0], tr[-1]
-    if p1 - p0 < 3 or t1 - t0 < 3:
-        return None
-    if h[p0] - h[p1] < 0.3 * a or l[t1] > l[t0] + 0.3 * a:           # highs must fall, lows must not rise
-        return None
-    su, sl_ = (h[p1] - h[p0]) / (p1 - p0), (l[t1] - l[t0]) / (t1 - t0)
-    U = lambda j: h[p0] + su * (j - p0)
-    L = lambda j: l[t0] + sl_ * (j - t0)
-    x0 = min(p0, t0)
-    w0, w1 = U(x0) - L(x0), U(s1) - L(s1)
-    if w1 < 0.15 * a or w1 > 0.8 * w0:                                 # the two lines must converge
-        return None
-    if any(h[j] > U(j) + 0.35 * a for j in pk[1:-1]) or any(l[j] < L(j) - 0.35 * a for j in tr[1:-1]):
-        return None
-    return dict(p0=p0, p1=p1, t0=t0, t1=t1, U=U, L=L)
-
-
-def _d3_scan_up(o, h, l, c, atr, n_closed):
-    """Bullish pattern on CLOSED candles (the bearish one is this same scan on mirrored prices):
-    base low B -> Drive 1 -> demand low P1 -> Drive 2 -> demand low P2 -> Drive 3 (three higher tops, P1 / P2 = the key level),
-    price then closes below the rising trendline B-P2 (breakdown), falls back to the key level and builds a falling wedge there,
-    and a LONG bullish candle closes above the upper wedge line = ENTRY. SL under the wedge low, T1 = Drive 2 high, T2 = Drive 3 high."""
-    zz, _ = zigzag_raw(pd.DataFrame(dict(high=h, low=l)), n_closed, D3_PIVOT)
-    out = []
-    for k in range(1, len(zz) - 4):
-        B, H1, P1, H2, P2, H3 = zz[k - 1:k + 5]
-        if not H1[1]:
-            continue
-        jB, jH1, jP1, jH2, jP2, jH3 = B[0], H1[0], P1[0], H2[0], P2[0], H3[0]
-        a = float(atr[jH3])
-        if a <= 0:
-            continue
-        b, h1, p1, h2, p2, h3 = B[2], H1[2], P1[2], H2[2], P2[2], H3[2]
-        if h2 - h1 < D3_MIN_STEP * a or h3 - h2 < D3_MIN_STEP * a:
-            continue
-        if h1 - p1 < D3_MIN_PULL * a or h2 - p2 < D3_MIN_PULL * a:
-            continue
-        if abs(p1 - p2) > D3_ZONE_TOL * a or h3 - b < D3_MIN_HEIGHT * a or p2 - b < 0.5 * a:
-            continue
-        slope = (p2 - b) / (jP2 - jB)
-        line = lambda j, b=b, slope=slope, jB=jB: b + slope * (j - jB)
-        if p1 < line(jP1) - 0.3 * a:                                        # the first demand low must sit on / above the rising line
-            continue
-        kl_lo, kl_hi = min(p1, p2) - 0.3 * a, max(p1, p2) + 0.3 * a
-        i_bd, dead = None, False
-        for i in range(jH3 + 1, min(n_closed, jH3 + D3_MAX_BARS)):
-            if h[i] > h3 + 0.1 * a:                                         # a new high: drive 3 was not the last drive
-                dead = True
-                break
-            if c[i] < line(i):                                              # first close below the rising trendline
-                i_bd = i
-                break
-        if dead:
-            continue
-        base = dict(jB=jB, jH1=jH1, jP1=jP1, jH2=jH2, jP2=jP2, jH3=jH3, b=b, h1=h1, p1=p1, h2=h2, p2=p2, h3=h3, kl=(kl_lo, kl_hi), line=line)
-        alive = (n_closed - 1 - jH3) <= min(D3_MAX_BARS, D3_SHOW_BARS[0])
-        if i_bd is None:
-            if alive:                                                       # 3 drives are done, the trendline has not broken yet
-                out.append(dict(base, stage="drives", i_bd=None, i=None))
-            continue
-        failed, done = False, False
-        for i in range(i_bd + 1, min(n_closed, jH3 + D3_MAX_BARS + 1)):
-            if c[i] < kl_lo - 0.75 * a or c[i] >= h3:                       # key level lost, or everything recovered without a wedge entry
-                failed = True
-                break
-            a_i = float(atr[i])
-            body, rng = c[i] - o[i], h[i] - l[i]
-            if rng <= 0 or body < 0.8 * a_i or c[i] - l[i] < 0.65 * rng:     # a LONG bar that closes near its high
-                continue
-            prev = np.abs(c[max(0, i - 10):i] - o[max(0, i - 10):i])
-            if len(prev) and body < 1.5 * prev.mean():
-                continue
-            if l[i_bd:i].min() > kl_hi:                                     # price has not come back to the key level yet
-                continue
-            w = _d3_wedge(h, l, i_bd, i - 1, a)
-            if not w or l[w["t1"]] > kl_hi + 1.0 * a:                       # the wedge must end AT the key level
-                continue
-            if not (c[i] > w["U"](i) and c[i - 1] <= w["U"](i - 1) + 0.1 * a):   # first close above the upper wedge line
-                continue
-            sl = min(l[i_bd:i].min(), l[i]) - 0.1 * a_i
-            entry, t1_, t2_ = float(c[i]), h2, h3
-            risk = entry - sl
-            if risk <= 0 or entry >= t1_ or (t2_ - entry) < D3_MIN_RR * risk:
-                continue
-            status, j_exit = "open", n_closed - 1                           # replay on closed candles; SL first when both are touched in one candle
-            for m in range(i + 1, n_closed):
-                if status == "t1":
-                    if h[m] >= t2_:
-                        status, j_exit = "t2", m
-                        break
-                    continue
-                if l[m] <= sl:
-                    status, j_exit = "stopped", m
-                    break
-                if h[m] >= t2_:
-                    status, j_exit = "t2", m
-                    break
-                if h[m] >= t1_:
-                    status = "t1"
-            out.append(dict(base, i_bd=i_bd, i=i, wedge=w, entry=entry, sl=sl, t1=t1_, t2=t2_, rr=round((t2_ - entry) / risk, 2),
-                            status=status, j_exit=j_exit, stage="entry"))
-            done = True
-            break
-        if not done and not failed and alive:                               # still forming: trendline broke; is price back at the key level (wedge stage)?
-            out.append(dict(base, stage="wedge" if l[i_bd:n_closed].min() <= kl_hi else "breakdown", i_bd=i_bd, i=None))
-    return out
-
-
-def drives3_all(df, n_closed, atr, max_age=120):
-    """(complete setups, forming setups). Complete = entry candle found (geometry + SL / T1 / T2 + replay status).
-    Forming = 3 drives exist and the pattern is alive but the entry is not there yet: stage drives -> breakdown -> wedge."""
-    o, h, l, c = (df[k].values.astype(float) for k in ("open", "high", "low", "close"))
-    t = df["time"].astype("int64").values + SHIFT
-    D3_SHOW_BARS[0] = int(max_age)
-    found, forming = {}, {}
-    for up in (True, False):
-        s = 1.0 if up else -1.0
-        oo, hh, ll, cc = (o, h, l, c) if up else (-o, -l, -h, -c)           # the bearish pattern = the bullish one on mirrored prices
-        for p in _d3_scan_up(oo, hh, ll, cc, atr, n_closed):
-            P = lambda v, s=s: round(s * float(v), 2)
-            kl = sorted([P(p["kl"][0]), P(p["kl"][1])])
-            side = "BUY" if up else "SELL"
-            geo = dict(drives=[[int(t[p[j]]), P(p[v])] for j, v in (("jH1", "h1"), ("jH2", "h2"), ("jH3", "h3"))],
-                       demand=[[int(t[p["jP1"]]), P(p["p1"])], [int(t[p["jP2"]]), P(p["p2"])]], kl=kl)
-            if p["stage"] != "entry":
-                last = n_closed - 1
-                geo.update(trend=[[int(t[p["jB"]]), P(p["b"])], [int(t[last]), P(p["line"](last))]], t_end=int(t[last]))
-                f = dict(side=side, stage=p["stage"], kl=kl, geo=geo, jH3=p["jH3"])
-                if side not in forming or p["jH3"] > forming[side]["jH3"]:   # only the newest forming setup per side
-                    forming[side] = f
-                continue
-            w, xi = p["wedge"], p["i"]
-            geo.update(trend=[[int(t[p["jB"]]), P(p["b"])], [int(t[p["i_bd"]]), P(p["line"](p["i_bd"]))]],
-                       wedge_u=[[int(t[w["p0"]]), P(w["U"](w["p0"]))], [int(t[xi]), P(w["U"](xi))]],
-                       wedge_l=[[int(t[w["t0"]]), P(w["L"](w["t0"]))], [int(t[xi]), P(w["L"](xi))]], t_end=int(t[p["j_exit"]]))
-            f = dict(side=side, i=xi, entry=P(p["entry"]), sl=P(p["sl"]), t1=P(p["t1"]), t2=P(p["t2"]), rr=p["rr"],
-                     status=p["status"], kl=kl, geo=geo, jH3=p["jH3"])
-            if xi not in found or p["jH3"] > found[xi]["jH3"]:               # one setup per entry candle: keep the one whose last drive is the newest
-                found[xi] = f
-    return [found[i] for i in sorted(found)], list(forming.values())
-
-
-def drives3(df, n_closed, atr):
-    return drives3_all(df, n_closed, atr)[0]
-
-
-def pa_levels(sym, tf, df, n_closed, sec, atr14):
-    """Levels price action is read at: the chart's swing support / resistance (>= 2 touches, same levels as the Support/Resistance chip)
-    + the previous day's high and low. Only levels inside the range of the last ~3 sessions, the 10 nearest to the price."""
-    lv, src = sr_levels_for(tf, sym, df, n_closed, sec, atr14)
-    start = max(1, n_closed - OC_PA_BARS[tf])
-    a = float(atr14[n_closed - 1])
-    lo, hi = float(df.low.iloc[start:n_closed].min()) - a, float(df.high.iloc[start:n_closed].max()) + a
-    px = float(df.close.iloc[n_closed - 1])
-    cand = [(float(z["price"]), "%d" % round(float(z["price"])), int(z.get("touches", 1))) for z in lv if int(z.get("touches", 1)) >= 2 and lo <= float(z["price"]) <= hi]
-    cand.sort(key=lambda x: abs(x[0] - px))
-    cand = cand[:10]
-    try:                                                         # previous day high / low
-        dd = fetch("1d", sym)
-        nd = closed_count(dd, 86400, int(time.time()))
-        if nd >= 1:
-            row = dd.iloc[nd - 1]
-            cand += [(float(row["high"]), "PDH", 0), (float(row["low"]), "PDL", 0)]
-    except Exception:
-        pass
-    out = []
-    for p, name, tch in cand:
-        if any(abs(p - q) < 0.3 * a for q, _, _ in out):          # two names for the same price: keep the first (the S/R level)
-            continue
-        out.append((p, name, tch))
-    return out, src
-
-
-def price_action(sym, tf):
-    """Price action (rejection / sweep / engulfing / retest) at the chart's own support / resistance and the previous day high / low,
-    for the chart's own time frame. On the 15m chart only setups that agree with the 1H + 4H trend are kept (the same rule as the signals);
-    the rest are only counted."""
-    if tf not in OC_PA_BARS:
-        return dict(ok=False, why="Price Action works on the 5m, 15m, 30m and 1h charts: open one of those time frames.")
-    sec = TFS[tf][2]
-    df = fetch(tf, sym)
-    n_closed = closed_count(df, sec, int(time.time()))
-    if n_closed < 30:
-        return dict(ok=False, why="Not enough candles yet.")
-    trr = pd.concat([df.high - df.low, (df.high - df.close.shift()).abs(), (df.low - df.close.shift()).abs()], axis=1).max(axis=1)
-    atr14 = trr.rolling(14, min_periods=1).mean().values
-    lv, src = pa_levels(sym, tf, df, n_closed, sec, atr14)
-    if not lv:
-        return dict(ok=False, why="No support / resistance level found in the last 3 sessions yet.")
-    levels = [(p, t, n) for p, n, _ in lv for t in ("R", "S")]
-    evs, atr = _pa_events(df, n_closed, levels, max(1, n_closed - OC_PA_BARS[tf]))
-    g = gate_for(df, tf, sym)
-    against, best, d3_forming = 0, {}, []
-    for e in evs:
-        i, buy = e["i"], e["side"] == "BUY"
-        vs = g is not None and int(g[i]) != (1 if buy else -1)          # 1H + 4H do not agree with this side: still shown, flagged "against the trend"
-        against += int(vs)
-        a = float(atr[i])
-        px = float(df.close.iloc[i])
-        sl = e["ext"] - 0.1 * a if buy else e["ext"] + 0.1 * a
-        risk = abs(px - sl)
-        ts = int(df.time.iloc[i])
-        x = dict(t=ts + SHIFT, time=fmt_sig_time(ts, sec), side=e["side"], kind=e["kind"], lvl=e["lvl"], level=round(e["level"], 2),
-                 price=round(px, 2), bar=round(float(df.low.iloc[i] if buy else df.high.iloc[i]), 2), sl=round(sl, 2),
-                 t1=round(px + (risk if buy else -risk), 2), t2=round(px + (2 * risk if buy else -2 * risk), 2),
-                 fresh=(n_closed - 1 - i) <= 2, against=bool(vs), _r=PA_RANK[e["kind"]])
-        if i not in best or x["_r"] > best[i]["_r"]:             # one marker per candle
-            best[i] = x
-    try:                                                           # advanced setup: 3 drives + wedge (BUY / SELL), flagged against-trend by the 1H + 4H filter like the others
-        d3_done, d3_forming = drives3_all(df, n_closed, atr14, min(D3_MAX_BARS, D3_SHOW[tf]))
-        for p in d3_done:
-            i, buy = p["i"], p["side"] == "BUY"
-            if i < n_closed - 1 - D3_SHOW[tf]:
-                continue
-            vs = g is not None and int(g[i]) != (1 if buy else -1)
-            against += int(vs)
-            ts = int(df.time.iloc[i])
-            best[i] = dict(t=ts + SHIFT, time=fmt_sig_time(ts, sec), side=p["side"], kind="Drives3", lvl="KEY", level=round((p["kl"][0] + p["kl"][1]) / 2, 2),
-                           price=p["entry"], bar=round(float(df.low.iloc[i] if buy else df.high.iloc[i]), 2), sl=p["sl"], t1=p["t1"], t2=p["t2"],
-                           fresh=(n_closed - 1 - i) <= 2, _r=PA_RANK["Drives3"], status=p["status"], rr=p["rr"], d3=p["geo"], against=bool(vs))
-        for f in d3_forming:                                       # 3 drives exist, entry not there yet: shown so you can see the pattern building
-            f["against"] = bool(g is not None and int(g[n_closed - 1]) != (1 if f["side"] == "BUY" else -1))
-    except Exception as e:
-        d3_forming = []
-        print("drives3 note:", e)
-    out = [best[i] for i in sorted(best)][-40:]
-    for x in out:
-        x.pop("_r", None)
-    px_now = float(df.close.iloc[-1])
-    above = sorted([(p, n) for p, n, _ in lv if p > px_now])
-    below = sorted([(p, n) for p, n, _ in lv if p < px_now], reverse=True)
-    near = lambda z: dict(lvl=z[1], level=round(z[0], 2), dist=round(abs(z[0] - px_now), 1)) if z else None
-    return dict(ok=True, tf=tf, src=("%s swing support/resistance" % ("1H" if src == SR_TF else src)) + " + previous day high/low",
-                price=round(px_now, 2), levels=[dict(lvl=n, level=round(p, 2), touches=t) for p, n, t in lv], events=out, against=against, forming=d3_forming, d3_sessions=3,
-                gated=g is not None, near_res=near(above[0] if above else None), near_sup=near(below[0] if below else None))
-
-
 def oc_reco(rows, spot, expiry, bias, S, src):
     """Hedged option-selling ideas from the chain. For each side up to two ideas:
     'wall'  = the strike AT / BEYOND an OI wall (the price must break the wall first; the premium is lower),
@@ -1696,11 +1360,65 @@ def oc_view(sym, exp=""):
                  rows=shown, summary=S, reco=reco, lot=LOT, sell_prem=SELL_PREMIUM, trend=(bias or {}).get("label"), trend_ok=bias is not None)
         oc_cache[key] = {"j": j, "t": time.time()}
         if out["src"] == "NSE":
+            oc_full[(sym, out["expiry"])] = dict(rows=rows, spot=out["spot"], expiries=list(out["expiries"]), stamp=out["stamp"], time=j["time"], ts=time.time())
             try:
                 opt_record(sym, out["expiry"], shown, time.time())
             except Exception as e:
                 print("option tick note:", e)
         return j
+
+
+oc_full = {}                              # (sym, expiry) -> last REAL NSE rows of ALL strikes (the Open Interest tab keeps showing them when NSE blocks us for a while)
+OI_ROWS = 15                              # strikes on each side of the ATM drawn in the Open Interest tab
+OI_KEEP_SEC = 36 * 3600
+
+
+def _oi_num(x):
+    try:
+        return float(x)
+    except (TypeError, ValueError):
+        return None
+
+
+def oc_oi(sym, exp=""):
+    """Open Interest tab: CALL vs PUT open interest and its change for every strike near the price, totals, PCR, max pain, the biggest additions / unwinding.
+    Real NSE data only - never the Black-Scholes estimate (it has no open interest). When NSE does not answer the last real data (max 36 h old) is shown, marked."""
+    sym = sym if sym in OC_SYMS else "NIFTY"
+    j = oc_view(sym, exp)                                         # refreshes oc_full when NSE answers
+    live = j.get("src") == "NSE"
+    ent = oc_full.get((sym, j["expiry"])) if live else None
+    if ent is None:
+        cands = [(k, v) for k, v in oc_full.items() if k[0] == sym and time.time() - v["ts"] < OI_KEEP_SEC]
+        if exp:
+            cands = [kv for kv in cands if kv[0][1] == exp] or cands
+        if cands:
+            (_, ex), ent = max(cands, key=lambda kv: kv[1]["ts"])
+        else:
+            return dict(ok=False, name=OC_SYMS[sym][2], why="NSE is not sending Open Interest right now (it often blocks cloud servers), and there is no earlier real data in the last 36 hours. "
+                                                          "Open Interest is never estimated.", note=j.get("note"))
+    else:
+        ex = j["expiry"]
+    rows, spot = ent["rows"], ent["spot"]
+    S = oc_summary(rows, spot)
+    atm_i = min(range(len(rows)), key=lambda i: abs(rows[i]["strike"] - spot))
+    legs = {"ce": [], "pe": []}
+    out_rows = []
+    for r in rows:
+        d = dict(k=r["strike"])
+        for side in ("ce", "pe"):
+            leg = r.get(side) or {}
+            oi, ch, ltp, pc = _oi_num(leg.get("oi")) or 0.0, _oi_num(leg.get("oichg")) or 0.0, _oi_num(leg.get("ltp")), _oi_num(leg.get("chg"))
+            d[side + "_oi"], d[side + "_chg"], d[side + "_ltp"], d[side + "_pc"] = int(oi), int(ch), ltp, pc
+            legs[side].append(dict(k=r["strike"], oi=int(oi), chg=int(ch), ltp=ltp, pc=pc))
+        out_rows.append(d)
+    window = out_rows[max(0, atm_i - OI_ROWS): atm_i + OI_ROWS + 1]
+    tot = lambda side, key: int(sum(x[key] for x in legs[side]))
+    top = lambda side, sign: [x for x in sorted(legs[side], key=lambda x: -sign * x["chg"]) if x["chg"] * sign > 0][:3]      # sign +1: biggest additions, -1: biggest unwinding
+    return dict(ok=True, live=live, sym=sym, name=OC_SYMS[sym][2], expiry=ex, expiries=ent["expiries"], spot=round(spot, 2), atm=rows[atm_i]["strike"],
+                stamp=ent["stamp"], time=ent["time"], rows=window,
+                totals=dict(ce_oi=tot("ce", "oi"), pe_oi=tot("pe", "oi"), ce_chg=tot("ce", "chg"), pe_chg=tot("pe", "chg"), pcr=S.get("pcr"), pain=S.get("pain")),
+                res=(S.get("res_l") or [None])[0], sup=(S.get("sup_l") or [None])[0],
+                ce_add=top("ce", 1), pe_add=top("pe", 1), ce_cut=top("ce", -1), pe_cut=top("pe", -1))
 
 
 # ---------- per-strike option chart ----------
@@ -2880,6 +2598,22 @@ html,body{margin:0;height:100%;background:var(--bg);color:var(--tx);font-family:
 #plan,#plan15{background:transparent;border:1px solid var(--bd);border-radius:3px;padding:12px;font-size:13.5px;line-height:1.6}
 h3{margin:0 0 10px;font-size:14px;font-weight:500;color:var(--st)}
 .mu{color:var(--mu)}
+.oir{display:grid;grid-template-columns:1fr 62px 1fr;align-items:center;gap:4px;padding:2px 0;border-top:1px solid var(--bd);font-size:11px}
+.oir.atm{background:var(--bg2)}
+.oir .oik{text-align:center;font-weight:500;color:var(--st);font-size:12px}
+.oir.atm .oik{color:var(--or);font-weight:600}
+.oir .oic,.oir .oip{display:flex;align-items:center;gap:4px;min-width:0}
+.oir .bw{flex:1;display:flex;min-width:0}
+.oir .oic .bw{justify-content:flex-end}
+.oir .oin{min-width:40px;white-space:nowrap;color:var(--mu);font-size:10.5px}
+.oir .oic .oin{text-align:left;order:-1}
+.oir .oip .oin{text-align:right}
+.oir .ob{display:block;height:12px;border-radius:2px;min-width:1px}
+.oir .ob.ce{background:rgba(223,81,76,.78)}
+.oir .ob.pe{background:rgba(76,175,80,.78)}
+.oir .ob.neg{opacity:.5;background-image:repeating-linear-gradient(45deg,rgba(255,255,255,.7) 0 3px,transparent 3px 6px)}
+.oihd{display:grid;grid-template-columns:1fr 62px 1fr;font-size:11px;color:var(--mu);text-align:center;margin-top:8px}
+.oinotes{margin:6px 0 0;padding-left:16px;font-size:12.5px;line-height:1.55;color:var(--tx)}
 .jbox{background:transparent;border:1px solid var(--bd);border-radius:3px;padding:10px 12px;margin:0 0 10px;font-size:13px;line-height:1.55}
 .jbox h4{margin:0 0 4px;font-size:13px;font-weight:500;color:var(--st)}
 .jgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px 6px;margin-top:8px;font-size:11px;color:var(--mu)}
@@ -2952,7 +2686,7 @@ h3{margin:0 0 10px;font-size:14px;font-weight:500;color:var(--st)}
   <section class="view" id="v_chart">
     <div id="ch"><span id="nm">NIFTY 50</span><b id="price">loading...</b><span id="chg"></span><span id="mkt"></span></div>
     <div class="scrollx" id="tfs"></div>
-    <div class="scrollx"><button class="btn" id="b_ref" onclick="hardRefresh()">&#8635; Refresh</button><button class="btn" id="b_str" onclick="toggleStruct()">Structure</button><button class="btn" id="b_sr" onclick="toggleSR()">Support/Resistance</button><button class="btn" id="b_fib" onclick="fibToggleChart()">Fib Retracement</button><button class="btn" id="b_os" onclick="toggleOS()">Option Chain S&amp;R</button><button class="btn" id="b_pa" onclick="togglePA()">Price Action</button><button class="btn" id="b_pl" onclick="togglePlanner()">Planner</button></div>
+    <div class="scrollx"><button class="btn" id="b_ref" onclick="hardRefresh()">&#8635; Refresh</button><button class="btn" id="b_str" onclick="toggleStruct()">Structure</button><button class="btn" id="b_sr" onclick="toggleSR()">Support/Resistance</button><button class="btn" id="b_fib" onclick="fibToggleChart()">Fib Retracement</button><button class="btn" id="b_os" onclick="toggleOS()">Option Chain S&amp;R</button><button class="btn" id="b_pl" onclick="togglePlanner()">Planner</button></div>
     <div id="pl">
       <div class="plg">
         <div><label for="pl_e">Entry</label><input id="pl_e" inputmode="decimal" autocomplete="off"></div>
@@ -2970,7 +2704,6 @@ h3{margin:0 0 10px;font-size:14px;font-weight:500;color:var(--st)}
     <div id="hunt"></div>
     <div id="rsbox"></div>
     <div id="osbox" class="mu" style="font-size:12.5px;padding:2px 14px 0"></div>
-    <div id="pabox" style="font-size:12.5px;padding:2px 14px 0;line-height:1.45"></div>
     <div id="chart"></div>
     <div id="foot"><span id="sum"></span> <span id="upd"></span></div>
   </section>
@@ -2979,7 +2712,7 @@ h3{margin:0 0 10px;font-size:14px;font-weight:500;color:var(--st)}
     <div id="biasbox"></div>
     <div id="sigs"></div>
     <div class="how">
-      <p><b>BUY</b> (green arrow up) / <b>SELL</b> (red arrow down) = every Supertrend flip on a closed candle. All arrows look the same, but the Sim line, the Journal and the trade plans count only the confirmed ones: flip + EMA20 confirmation, and on the 15m chart also 1H + 4H both bullish (BUY) or both bearish (SELL). Signals come only after the candle closes. <b>Option Chain S&amp;R chip:</b> draws the Open Interest walls of the NSE option chain on the chart - red lines = resistance (strikes above the price with the most Call OI), green lines = support (strikes below the price with the most Put OI), purple dashed = max pain. Works for Nifty 50 and Bank Nifty and needs real NSE data; if NSE blocks the server it shows the last real data (with its time) or says it is not available - it never draws estimated walls. <b>Price Action chip:</b> looks for classic price action on the chart's own time frame (5m / 15m / 30m / 1h) at the chart's swing support / resistance (at least 2 touches) and the previous day high / low, not at the option-chain walls. <i>Rejection</i> = the candle touched the level, left a long wick and closed back; <i>Sweep</i> = it pushed through the level (fake breakout) and closed back; <i>Engulfing</i> = an engulfing candle at the level; <i>Retest</i> = the level was broken, price came back to it and held. Support = BUY (sell PE), resistance = SELL (sell CE). On the 15m chart only setups that agree with the 1H + 4H trend are shown. Entry = close of the setup candle, SL beyond the wick, T1 = 1R, T2 = 2R. <b>Advanced setup:</b> 3 Drives + Falling Wedge (SELL = 3 drives down + rising wedge): 3 higher highs, the rising trendline breaks, price returns to the key level, builds a falling wedge there and a long candle breaks out of it. The full list is in the <b>Price Action</b> tab. The <b>Plan 15m</b> tab is different: it enters only on a CHoCH (CHoCH up = BUY, CHoCH down = SELL).</p>
+      <p><b>BUY</b> (green arrow up) / <b>SELL</b> (red arrow down) = every Supertrend flip on a closed candle. All arrows look the same, but the Sim line, the Journal and the trade plans count only the confirmed ones: flip + EMA20 confirmation, and on the 15m chart also 1H + 4H both bullish (BUY) or both bearish (SELL). Signals come only after the candle closes. <b>Option Chain S&amp;R chip:</b> draws the Open Interest walls of the NSE option chain on the chart - red lines = resistance (strikes above the price with the most Call OI), green lines = support (strikes below the price with the most Put OI), purple dashed = max pain. Works for Nifty 50 and Bank Nifty and needs real NSE data; if NSE blocks the server it shows the last real data (with its time) or says it is not available - it never draws estimated walls. The <b>Plan 15m</b> tab is different: it enters only on a CHoCH (CHoCH up = BUY, CHoCH down = SELL).</p>
       <p><b>Fib tab:</b> Fibonacci levels (0.5 and 0.618 by default, you can change them) from the latest swing, for any time frame. The levels of the chart's time frame are also drawn on the chart as dashed yellow lines along the latest move (from its start to now). Use the <b>Fib</b> button above the chart to switch them on or off.</p>
       <p><b>Structure:</b> BOS = close breaks the last swing high/low (trend continues). CHoCH = break against the earlier trend (possible reversal). Dashed grey lines = latest unbroken swing high/low.</p>
       <p><b>Demand / Supply zones (inside Support/Resistance):</b> green box = demand: price stayed in a tight range (consolidation) and then jumped UP out of it, so buyers may defend it again. Red box = supply: tight range, then a big drop. The box is the consolidation range. Dim = price already came back once (tested). It disappears when a candle closes through it. Zones are <b>always taken from the 1-hour chart</b>, on every time frame (1m ... 1M). A zone shows <b>as soon as the breakout happens</b>, even while the 1-hour candle is still running (it is rechecked every 10 seconds). If that candle then falls back, the zone can disappear again.</p>
@@ -3023,13 +2756,6 @@ h3{margin:0 0 10px;font-size:14px;font-weight:500;color:var(--st)}
     <div id="s_sec" class="jbox"></div>
     <div class="jbox mu" style="font-size:12px">Nifty Live shows charts and plans only, it never places orders. Data: free Yahoo Finance, can be delayed.</div>
   </div></div></section>
-  <section class="view" id="v_pa"><div class="pad">
-    <h3>Price Action</h3>
-    <div id="pabig" style="font-size:13px;line-height:1.5"><span class="mu">Price Action: loading...</span></div>
-    <div class="how"><p><b>How it works:</b> the time frame follows the Chart tab (5m, 15m, 30m, 1h). Levels = the chart's swing support / resistance (at least 2 touches) and the previous day high / low. Open the Chart tab and press the <b>Price Action</b> chip to see the arrows on the chart (press <b>Support/Resistance</b> too if you want the level lines). Only closed candles are used, so a setup never repaints.</p>
-    <p><b>Rejection</b> = long wick at the level and the candle closed back. <b>Sweep</b> = pushed a little through the level and closed back (fake breakout). <b>Engulfing</b> = a big candle swallows the previous one at the level. <b>Retest</b> = the level broke, price came back and it now holds from the other side.</p>
-    <p><b>3 Drives + Falling Wedge</b> (advanced): 1) price makes 3 higher highs (Drive 1, 2, 3) with 2 pullbacks that stop at the same area = the <b>key level / demand zone</b>; 2) the rising trendline under the drives breaks; 3) price falls back to the key level and builds a <b>falling wedge</b> there (lower highs, flat or lower lows, lines converging); 4) a <b>long green candle closes above the wedge</b> = BUY. SL just under the wedge low, T1 = Drive 2 high, T2 = Drive 3 high, at least 1:1.5 to T2. SELL is the mirror (3 lower lows, rising wedge at the key level, long red candle). On the chart it is drawn like the picture: D1 D2 D3, trendline, wedge lines, blue key-level box, green reward and red risk box.</p></div>
-  </div></section>
   <section class="view" id="v_news"><div class="pad">
     <div class="scrollx" id="nseg" style="padding-left:0"></div>
     <div id="nbox">
@@ -3061,7 +2787,18 @@ h3{margin:0 0 10px;font-size:14px;font-weight:500;color:var(--st)}
     <div class="scrollx" id="osym" style="padding-left:0"></div>
     <div class="scrollx" id="oexp" style="padding-left:0"></div>
     <div id="obox" class="jbox" style="margin-top:6px"><span class="mu">loading...</span></div>
-    <div class="how">
+    <div id="oibox" style="display:none">
+      <div class="scrollx" id="oisymrow" style="padding-left:0"></div>
+      <div class="scrollx" id="oiexprow" style="padding-left:0"></div>
+      <div class="scrollx" id="oimoderow" style="padding-left:0"></div>
+      <div id="oibody" class="jbox" style="margin-top:6px"><span class="mu">loading...</span></div>
+    </div>
+    <div class="how" id="ohow_oi" style="display:none">
+      <p><b>Open Interest</b> = how many option contracts are still open (not closed) at a strike. <b>Change in OI</b> = what was added or removed since the previous close. Red bars (left) = CALL, green bars (right) = PUT; a longer bar = more contracts. A faded, striped bar in the change view means OI was <i>removed</i> (unwinding).</p>
+      <p>Strikes are listed with the highest at the top. The orange strike is the one nearest to the price. Big CALL OI above the price is read as a ceiling (resistance), big PUT OI below the price as a floor (support). If a CALL / PUT premium fell while its OI was added it is usually <b>writing</b> (sellers building a position); if the premium rose it is usually <b>buying</b>.</p>
+      <p>The numbers are the free NSE option chain, refreshed every 15 s. If NSE blocks the server the last real data (up to 36 hours old) is shown and marked - Open Interest is never estimated. This is information, not a trade signal.</p>
+    </div>
+    <div class="how" id="ohow_chain">
       <p><b>Tap any row</b> (CALL side = CE chart, PUT side = PE chart) to open the price chart of that strike.</p>
       <p><b>How it works:</b> the table shows the strikes around the ATM (orange) with the CALL side on the left and the PUT side on the right. <b>OI</b> = open interest (contracts), <b>chg</b> = change in OI today, the shaded bar behind OI = how big it is compared with the other strikes. Shaded cells are in-the-money.</p>
       <p><b>PCR</b> = total PUT OI / total CALL OI (above 1 = more puts written, often read as supportive; below 0.7 = more calls, often read as heavy). <b>Max pain</b> = the strike where option writers lose the least at expiry. <b>Resistance</b> = strike with the most CALL OI, <b>Support</b> = strike with the most PUT OI. These are only reference levels, not signals.</p>
@@ -3094,7 +2831,6 @@ h3{margin:0 0 10px;font-size:14px;font-weight:500;color:var(--st)}
   <button id="n_jrnl" onclick="setView('jrnl')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h11a2 2 0 012 2v14H8a2 2 0 01-2-2z"/><path d="M6 18a2 2 0 012-2h11"/></svg>Journal</button>
   <button id="n_dd" onclick="setView('dd')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5l6 7 4-3 8 10"/><path d="M21 13v6h-6"/></svg>Drawdown</button>
   <button id="n_news" onclick="setView('news')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h12v14H7a2 2 0 01-2-2z"/><path d="M17 9h2.5v8a2 2 0 01-2 2"/><path d="M8 9h6M8 13h6"/></svg>News<i id="ndot"></i></button>
-  <button id="n_pa" onclick="setView('pa')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3v18M16 3v18"/><rect x="5.5" y="8" width="5" height="8" rx="1"/><rect x="13.5" y="6" width="5" height="9" rx="1"/></svg>Price Action</button>
 </div>
 </div>
 <script>
@@ -3171,7 +2907,7 @@ function fixRange(){
 function setView(v){
   if (wide() && v === 'watch') v = 'chart';
   view = v; if (v !== 'set') ss('view', v);                       // settings is a side screen: reopening the app returns to the last tab
-  ['watch','chart','sigs','fib','plan15','plan','opt','jrnl','dd','news','pa','set'].forEach(x => {
+  ['watch','chart','sigs','fib','plan15','plan','opt','jrnl','dd','news','set'].forEach(x => {
     $('v_' + x).classList.toggle('on', x === v);
     if ($('n_' + x)) $('n_' + x).classList.toggle('on', x === v);
   });
@@ -3179,9 +2915,8 @@ function setView(v){
   if (v === 'chart') setTimeout(fixRange, 80);
   if (v === 'jrnl') loadJournal();
   if (v === 'dd') loadDD();
-  if (v === 'opt') loadOpt();
+  if (v === 'opt'){ showOptMode(); loadOptView(); }
   if (v === 'fib') loadFib();
-  if (v === 'pa'){ drawPA(lastPA); loadPA(); }
   if (v === 'news'){ ss('nseen', String(Math.floor(Date.now() / 1000))); $('ndot').style.display = 'none'; loadNews(); if (nview === 'ev') loadEvents(); }
   if (v === 'set'){ $('pname').value = profName(); drawProfile(); loadAlerts(); }
 }
@@ -3193,11 +2928,11 @@ TFS.forEach(x => {
   b.className = 'btn'; b.textContent = LBL[x] || x; b.id = 'tf_' + x;
   b.onclick = () => {
     tf = x; ss('ntf', x);
-    first = true; lastT = 0; clearStructure(); clearLiquidity(); clearSR(); clearFibLines(); clearSMC(); clearPA(); lastPA = null; mark();
+    first = true; lastT = 0; clearStructure(); clearLiquidity(); clearSR(); clearFibLines(); clearSMC(); mark();
     const c = dcache[sym + '|' + x];
     if (c && Date.now() - c.t < 600000){ try { renderData(c.j, x, sym); } catch(e){ console.error(e); setLoading(true, x); } }     // paint the last answer at once ...
     else setLoading(true, x);
-    tick(); loadSigs(); loadPA();                                                                                                 // ... and refresh it
+    tick(); loadSigs();                                                                                                 // ... and refresh it
   };
   tbox.appendChild(b);
 });
@@ -3413,7 +3148,7 @@ function drawOS(j){
   (j.sup || []).forEach((w, i) => add(w.strike, '#2e7d32', w.strong ? 2 : 1, 0, 'OC S' + (i + 1) + ' ' + fmtL(w.oi)));
   if (j.pain) add(j.pain, '#8e24aa', 1, 2, 'Max pain');
 }
-function toggleOS(){ showOS = !showOS; ss('os', showOS ? '1' : '0'); osKey = ''; if (showOS && !lastOS) loadOS(); drawOS(lastOS); paKey = ''; drawPA(lastPA); }
+function toggleOS(){ showOS = !showOS; ss('os', showOS ? '1' : '0'); osKey = ''; if (showOS && !lastOS) loadOS(); drawOS(lastOS); }
 async function loadOS(){
   if (!showOS) return;
   const ws = sym;
@@ -3425,125 +3160,6 @@ async function loadOS(){
 }
 setInterval(() => { if (showOS && view === 'chart') loadOS(); }, 30000);
 if (showOS) setTimeout(loadOS, 1500);
-/* ---------- Price Action at the chart's own support / resistance + previous day high / low: rejection / sweep / engulfing / retest ---------- */
-let showPA = ls('pa', '0') === '1', paSeries = [], paLines = [], paKey = '', lastPA = null;
-const PAS = {Rejection: 'Rej', Sweep: 'Sweep', Engulfing: 'Engulf', Retest: 'Retest', Drives3: '3 Drives'};
-const PAN = {Rejection: 'rejection (long wick, closed back)', Sweep: 'fake breakout (swept the level, closed back)', Engulfing: 'engulfing candle', Retest: 'retest of a broken level (it was broken, price came back and it now holds from the other side)'};
-function paName(l){ return l === 'PDH' ? 'previous day high' : l === 'PDL' ? 'previous day low' : l === 'KEY' ? 'key level' : 'S/R'; }
-function paNear(z){ return z ? paName(z.lvl) + ' ' + fmt(z.level) : ''; }
-function clearPA(){
-  paSeries.forEach(x => { try { chart.removeSeries(x); } catch(e){} }); paSeries = [];
-  paLines.forEach(x => { try { candles.removePriceLine(x); } catch(e){} }); paLines = []; paKey = '';
-}
-const D3ST = {open: 'Trade is on (no SL / target hit yet)', stopped: 'SL hit', t1: 'T1 hit', t2: 'T2 hit (full target)'};
-function paRow3(e){
-  const buy = e.side === 'BUY', col = buy ? '#00a152' : '#d50000', g = e.d3 || {}, dr = g.drives || [], kl = g.kl || [e.level, e.level];
-  return '<div style="margin-top:10px;padding:6px 8px;border-left:3px solid ' + col + '"><b style="color:' + col + '">' + e.side + (buy ? ' (sell PE)' : ' (sell CE)') + '</b> ' + e.time
-    + ' - <b>3 drives ' + (buy ? 'up + falling wedge' : 'down + rising wedge') + '</b>' + (e.fresh ? ' <b style="color:var(--or)">NEW</b>' : '') + (e.against ? PAVS : '')
-    + '<br><span class="mu">3 ' + (buy ? 'higher highs' : 'lower lows') + ' (' + dr.map((d, i) => 'D' + (i + 1) + ' ' + fmt(d[1])).join(' | ') + '), the ' + (buy ? 'rising' : 'falling') + ' trendline broke, price came back to the key level '
-    + fmt(kl[0]) + ' - ' + fmt(kl[1]) + ', made a ' + (buy ? 'falling' : 'rising') + ' wedge there and a long ' + (buy ? 'green' : 'red') + ' candle broke out of the wedge.</span>'
-    + '<br><span class="mu">Entry ' + fmt(e.price) + ' | SL ' + fmt(e.sl) + ' | T1 ' + fmt(e.t1) + ' (Drive 2) | T2 ' + fmt(e.t2) + ' (Drive 3) | RR 1:' + e.rr + '</span>'
-    + '<br><b>' + (D3ST[e.status] || e.status) + '</b></div>';
-}
-const PAVS = ' <span style="color:var(--or);font-size:11.5px">[against the 1H + 4H trend]</span>';
-function paRows(j, n){
-  return (j.events || []).slice(-n).reverse().map(e => {
-    if (e.kind === 'Drives3') return paRow3(e);
-    const buy = e.side === 'BUY', col = buy ? '#00a152' : '#d50000';
-    return '<div style="margin-top:8px"><b style="color:' + col + '">' + e.side + (buy ? ' (sell PE)' : ' (sell CE)') + '</b> ' + e.time + ' - ' + PAN[e.kind] + ' at ' + paName(e.lvl) + ' ' + fmt(e.level)
-      + (e.fresh ? ' <b style="color:var(--or)">NEW</b>' : '') + (e.against ? PAVS : '') + '<br><span class="mu">Entry ' + fmt(e.price) + ' | SL ' + fmt(e.sl) + ' | T1 ' + fmt(e.t1) + ' | T2 ' + fmt(e.t2) + '</span></div>';
-  }).join('');
-}
-const D3STAGE = {drives: 'the 3 drives are done - waiting for the TRENDLINE to break', breakdown: 'the trendline broke - waiting for price to come back to the KEY LEVEL',
-  wedge: 'price is at the key level - waiting for the WEDGE and a long candle closing out of it'};
-function paForming(j){
-  const f = j.forming || [], done = (j.events || []).some(e => e.kind === 'Drives3');
-  if (!f.length) return '<div style="margin-top:8px" class="mu">3 Drives + Wedge: ' + (done ? 'no new 3-drives structure is forming.' : 'nothing forming and no complete setup in the last 9 sessions (it needs 3 higher highs / lower lows first).') + '</div>';
-  return f.map(e => {
-    const buy = e.side === 'BUY', col = buy ? '#00a152' : '#d50000', dr = (e.geo || {}).drives || [], kl = e.kl || [0, 0];
-    return '<div style="margin-top:10px;padding:6px 8px;border-left:3px dashed ' + col + '"><b style="color:' + col + '">3 Drives ' + (buy ? 'up' : 'down') + ' - FORMING (' + e.side + ' idea)</b>' + (e.against ? PAVS : '')
-      + '<br><span class="mu">' + dr.map((d, i) => 'D' + (i + 1) + ' ' + fmt(d[1])).join(' | ') + ' | key level ' + fmt(kl[0]) + ' - ' + fmt(kl[1]) + '</span>'
-      + '<br>' + (D3STAGE[e.stage] || e.stage) + '. <span class="mu">Entry only after a long ' + (buy ? 'green' : 'red') + ' candle closes ' + (buy ? 'above' : 'below') + ' the ' + (buy ? 'falling' : 'rising') + ' wedge.</span></div>';
-  }).join('');
-}
-function paBig(j){                                                  // the full list for the Price Action tab
-  if (!j) return '<span class="mu">Price Action: loading...</span>';
-  if (!j.ok) return '<span style="color:var(--or)">Price Action: ' + (j.why || 'not available') + '</span>';
-  if (j.tf !== tf) return '<span class="mu">Price Action: loading...</span>';
-  const nr = j.near_res, ns = j.near_sup;
-  return '<span class="mu">' + (LBL[tf] || tf) + ' chart | levels: ' + j.src + '</span>'
-    + '<br><span class="mu">Price ' + fmt(j.price) + (nr ? ' | level above: ' + paNear(nr) + ' (+' + nr.dist + ')' : '') + (ns ? ' | level below: ' + paNear(ns) + ' (-' + ns.dist + ')' : '') + '</span>'
-    + paForming(j) + (paRows(j, 12) || '<div style="margin-top:8px" class="mu">No price-action setup at the levels in the last 3 sessions.</div>')
-    + '<div class="mu" style="margin-top:10px">' + (j.gated ? '1H + 4H filter ON: setups that go against the 1H + 4H trend are still listed but marked' + (j.against ? ' (' + j.against + ' of them) and drawn grey on the chart.' : '.')
-      : 'The 1H + 4H filter is applied on the 15m chart only; here every setup is shown.')
-    + ' BUY at a support level = sell PE, SELL at a resistance level = sell CE. Wait for the candle to CLOSE; SL is beyond the wick, T1 = 1R, T2 = 2R.</div>';
-}
-function drawPA(j){
-  lastPA = j;
-  const b = $('b_pa'); if (b) b.className = 'btn' + (showPA ? ' on' : '');
-  const big = $('pabig'); if (big) big.innerHTML = paBig(j);       // the Price Action tab always shows the list
-  const box = $('pabox');
-  if (!showPA){ if (box) box.innerHTML = ''; clearPA(); return; }
-  if (!j){ clearPA(); box.innerHTML = '<span class="mu">Price Action: loading...</span>'; return; }
-  if (!j.ok){ clearPA(); box.innerHTML = '<span style="color:var(--or)">Price Action: ' + (j.why || 'not available') + '</span>'; return; }
-  if (j.tf !== tf){ clearPA(); box.innerHTML = '<span class="mu">Price Action: loading...</span>'; return; }
-  const nr = j.near_res, ns = j.near_sup, ev = (j.events || []).slice(-1)[0];       // chart keeps one short line only, the list is in the Price Action tab
-  box.innerHTML = '<span class="mu">Price Action: ' + (nr ? 'level above ' + paNear(nr) : '') + (nr && ns ? ' | ' : '') + (ns ? 'level below ' + paNear(ns) : '') + '</span>'
-    + (!ev ? ' <span class="mu">| no setup in the last 3 sessions</span>' : '') + ((j.forming || []).length ? ' <span class="mu">| 3 Drives forming:</span> <b style="color:' + (j.forming[0].side === 'BUY' ? '#00a152' : '#d50000') + '">' + j.forming[0].side + ' idea</b>' : '') + (ev ? ' <span class="mu">| last:</span> <b style="color:' + (ev.against ? '#9e9e9e' : ev.side === 'BUY' ? '#00a152' : '#d50000') + '">' + ev.side + '</b> <span class="mu">' + ev.time + ' ' + (ev.kind === 'Drives3' ? PAS[ev.kind] : PAS[ev.kind] + ' ' + ev.lvl) + '</span>' + (ev.against ? ' <span style="color:var(--or)">vs trend</span>' : '') + (ev.fresh ? ' <b style="color:var(--or)">NEW</b>' : '') : '')
-    + ' <a onclick="setView(\'pa\')" style="color:var(--bl);cursor:pointer;white-space:nowrap">All setups &rsaquo;</a>';
-  const key = JSON.stringify([sym, tf, j.events, j.forming]);
-  if (key === paKey) return;
-  clearPA(); paKey = key;                                          // only the arrows are drawn: the levels themselves are the Support/Resistance chip
-  const byT = new Map(); (j.events || []).forEach(e => { if (!byT.has(e.t)) byT.set(e.t, e); });
-  const evs = Array.from(byT.values()).sort((a, b) => a.t - b.t);
-  if (evs.length){
-    const m = chart.addLineSeries({color: 'rgba(0,0,0,0)', lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, autoscaleInfoProvider: () => null});
-    m.setData(evs.map(e => ({time: e.t, value: e.bar})));
-    m.setMarkers(evs.map(e => ({time: e.t, position: e.side === 'BUY' ? 'belowBar' : 'aboveBar', color: e.against ? '#9e9e9e' : (e.side === 'BUY' ? '#00c853' : '#ff1744'),
-      shape: e.side === 'BUY' ? 'arrowUp' : 'arrowDown', text: e.kind === 'Drives3' ? '3D ' + e.side : PAS[e.kind] + ' ' + e.lvl})));
-    paSeries.push(m);
-  }
-  (j.forming || []).forEach(e => {                                                           // a 3-drives setup that is still building: drives, trendline, key level (no entry yet)
-    const g = e.geo, buy = e.side === 'BUY', last = g.t_end;
-    const d = chart.addLineSeries({color: 'rgba(0,0,0,0)', lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, autoscaleInfoProvider: () => null});
-    d.setData(g.drives.map(p => ({time: p[0], value: p[1]})));
-    d.setMarkers(g.drives.map((p, i) => ({time: p[0], position: buy ? 'aboveBar' : 'belowBar', color: '#7e57c2', shape: 'circle', text: 'D' + (i + 1)})));
-    paSeries.push(d);
-    const tl = chart.addLineSeries({color: 'rgba(126,87,194,.9)', lineWidth: 1, lineStyle: 0, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, autoscaleInfoProvider: () => null});
-    tl.setData(g.trend.map(p => ({time: p[0], value: p[1]}))); paSeries.push(tl);
-    if (last > g.demand[0][0]) zone(g.demand[0][0], last, g.kl[0], g.kl[1], '33,150,243', 0.12, 'Key level', 'rgba(33,150,243,.45)', paSeries);
-  });
-  const g3 = (j.events || []).filter(e => e.kind === 'Drives3' && e.d3).slice(-2);          // draw the latest two 3-drives setups like the picture: drives, trendline, wedge, key level, reward / risk
-  g3.forEach((e, idx) => {
-    const g = e.d3, buy = e.side === 'BUY', te = e.t, tx = g.t_end > te ? g.t_end : te;
-    const ln = (pts, col, st) => { const s = chart.addLineSeries({color: col, lineWidth: 1, lineStyle: st, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, autoscaleInfoProvider: () => null});
-      s.setData(pts.map(p => ({time: p[0], value: p[1]}))); paSeries.push(s); return s; };
-    const d = ln(g.drives, 'rgba(0,0,0,0)', 0);                                              // invisible line that only carries the D1 D2 D3 labels
-    d.setMarkers(g.drives.map((p, i) => ({time: p[0], position: buy ? 'aboveBar' : 'belowBar', color: '#7e57c2', shape: 'circle', text: 'D' + (i + 1)})));
-    ln(g.trend, 'rgba(126,87,194,.9)', 0);                                                    // rising (BUY) / falling (SELL) trendline that breaks
-    ln(g.wedge_u, 'rgba(33,150,243,.95)', 2); ln(g.wedge_l, 'rgba(33,150,243,.95)', 2);        // the wedge
-    zone(g.demand[0][0], tx, g.kl[0], g.kl[1], '33,150,243', 0.12, 'Key level', 'rgba(33,150,243,.45)', paSeries);
-    if (tx > te){
-      zone(te, tx, Math.min(e.price, e.t2), Math.max(e.price, e.t2), '46,158,79', 0.18, '', 'rgba(46,158,79,0)', paSeries);   // reward
-      zone(te, tx, Math.min(e.price, e.sl), Math.max(e.price, e.sl), '223,81,76', 0.18, '', 'rgba(223,81,76,0)', paSeries);   // risk
-    }
-    if (idx === g3.length - 1 && e.status === 'open')
-      [['3D SL', e.sl, '#df514c'], ['3D T1', e.t1, '#4caf50'], ['3D T2', e.t2, '#4caf50']].forEach(a =>
-        paLines.push(candles.createPriceLine({price: a[1], color: a[2], lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: a[0]})));
-  });
-}
-function togglePA(){ showPA = !showPA; ss('pa', showPA ? '1' : '0'); paKey = ''; if (showPA && !lastPA) loadPA(); drawPA(lastPA); }
-async function loadPA(){
-  if (!showPA && view !== 'pa') return;
-  const ws = sym, wt = tf;
-  try{
-    const j = await (await fetch('/pa?sym=' + encodeURIComponent(ws) + '&tf=' + wt + '&_=' + Date.now())).json();
-    if (ws !== sym || wt !== tf) return;
-    drawPA(j);
-  } catch(e){ if (!lastPA) drawPA({ok: false, why: 'connection problem, try again.'}); }
-}
-setInterval(() => { if ((showPA && view === 'chart') || view === 'pa') loadPA(); }, 30000);
-if (showPA) setTimeout(loadPA, 1500);
 function drawFibTabs(){
   const box = $('ftf'); box.innerHTML = '';
   FTFS.forEach(x => {
@@ -4120,9 +3736,9 @@ function selectSym(s){
   sym = s; ss('nsym', s);
   for (const k in dcache) delete dcache[k];
   setLoading(true, tf);
-  first = true; lastT = 0; clearStructure(); clearLiquidity(); clearSR(); clearFibLines(); clearSMC(); clearRS(); clearOS(); lastOS = null; clearPA(); lastPA = null; clearPL(); plLoad(); lastPlanner = null; lastPx = null; ctimes = []; pickMode = null; plSync();
+  first = true; lastT = 0; clearStructure(); clearLiquidity(); clearSR(); clearFibLines(); clearSMC(); clearRS(); clearOS(); lastOS = null; clearPL(); plLoad(); lastPlanner = null; lastPx = null; ctimes = []; pickMode = null; plSync();
   $('nm').textContent = nm(s); $('price').textContent = '...'; $('chg').textContent = '';
-  renderWatch(); setView('chart'); loadOS(); loadPA();
+  renderWatch(); setView('chart'); loadOS();
   bias = null; drawBias(); loadBias(); tick(); loadSigs(); loadPlan(); loadNews();
 }
 
@@ -4140,7 +3756,7 @@ function applyLast(L, ws){
   $('st').innerHTML = 'Supertrend: <b class="' + (L.st === 'GREEN' ? 'up' : 'dn') + '">' + L.st + '</b>';
   $('ema').textContent = 'EMA20: ' + L.ema.toFixed(2);
   $('mkt').innerHTML = 'Market <b class="' + (L.market === 'OPEN' ? 'up' : '') + '">' + L.market + '</b>';
-  $('upd').textContent = '| updated ' + L.time + (L.lag != null ? ' | price is ' + L.lag + ' s old at Yahoo' : ' (Yahoo data, may be delayed)') + (dispErr ? ' | display problem: ' + dispErr : '') + ' | build pa6';
+  $('upd').textContent = '| updated ' + L.time + (L.lag != null ? ' | price is ' + L.lag + ' s old at Yahoo' : ' (Yahoo data, may be delayed)') + (dispErr ? ' | display problem: ' + dispErr : '') + ' | build oi1';
   document.title = nm(ws) + ' ' + fmt(L.price);
 }
 async function tickLive(){
@@ -4169,9 +3785,9 @@ async function tick(){
   try { await tickInner(); } finally { if (busy === key) busy = ''; }
 }
 function hardRefresh(){
-  forceNext = true; first = true; lastT = 0; clearStructure(); clearLiquidity(); clearSR(); clearFibLines(); clearSMC(); clearRS(); clearOS(); lastOS = null; clearPA(); lastPA = null; clearPL();
+  forceNext = true; first = true; lastT = 0; clearStructure(); clearLiquidity(); clearSR(); clearFibLines(); clearSMC(); clearRS(); clearOS(); lastOS = null; clearPL();
   $('upd').textContent = 'refreshing...';
-  loadPA(); tick(); loadSigs(true); loadPlan(true); loadBias(true); loadQuotes();
+  tick(); loadSigs(true); loadPlan(true); loadBias(true); loadQuotes();
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden){ tick(); tickLive(); loadSigs(); loadPlan(); loadQuotes(); } });
 
@@ -4238,7 +3854,6 @@ function renderData(j, want, ws){
   drawSMC(j.smc);
   drawRS(j.range);
   drawOS(lastOS);
-  drawPA(lastPA);
   drawFibLines(j.fib);
   lastPlanner = j.planner; plInfo();
   if (Date.now() - liveOk > 3000) applyLast(j.last, ws);
@@ -4291,7 +3906,7 @@ async function prefetchAll(){
 
 applyTheme();
 if (wide() && view === 'watch') view = 'chart';
-if (['watch','chart','sigs','fib','plan15','plan','jrnl','dd','news','pa'].indexOf(view) < 0) view = 'chart';
+if (['watch','chart','sigs','fib','plan15','plan','jrnl','dd','news'].indexOf(view) < 0) view = 'chart';
 drawProfile();
 $('nm').textContent = nm(sym);
 setView(view);
@@ -4333,11 +3948,23 @@ function ddSvg(curve){                                              // running t
     + '<polyline points="' + eq + '" fill="none" stroke="#2962ff" stroke-width="1.6" stroke-linejoin="round"/></svg>';
 }
 let osym = ls('osym', 'NIFTY'), oexp = '', oBusy = false, oScrolled = '';
+let omode = ls('omode', 'chain') === 'oi' ? 'oi' : 'chain', oisym = ls('oisym', 'NIFTY'), oiexp = '', oimode = ls('oimode', 'oi') === 'chg' ? 'chg' : 'oi', oiBusy = false;
+function showOptMode(){                                           // chain table or the Open Interest tab
+  const oi = omode === 'oi';
+  $('obox').style.display = oi ? 'none' : ''; $('oexp').style.display = oi ? 'none' : '';
+  $('oibox').style.display = oi ? '' : 'none'; $('ohow_oi').style.display = oi ? '' : 'none'; $('ohow_chain').style.display = oi ? 'none' : '';
+}
+function loadOptView(){ if (omode === 'oi') loadOI(); else loadOpt(); }
 function drawOptTabs(){
   const a = $('osym'); a.innerHTML = '';
-  [['NIFTY', 'NIFTY 50'], ['BANKNIFTY', 'BANK NIFTY']].forEach(x => {
-    const b = document.createElement('button'); b.className = 'btn' + (x[0] === osym ? ' on' : ''); b.textContent = x[1];
-    b.onclick = () => { osym = x[0]; ss('osym', osym); oexp = ''; drawOptTabs(); $('oexp').innerHTML = ''; $('obox').innerHTML = '<span class="mu">loading...</span>'; loadOpt(); };
+  [['NIFTY', 'NIFTY 50'], ['BANKNIFTY', 'BANK NIFTY'], ['OI', 'Open Interest']].forEach(x => {
+    const on = x[0] === 'OI' ? omode === 'oi' : (omode === 'chain' && x[0] === osym);
+    const b = document.createElement('button'); b.className = 'btn' + (on ? ' on' : ''); b.textContent = x[1];
+    b.onclick = () => {
+      if (x[0] === 'OI'){ omode = 'oi'; ss('omode', 'oi'); }
+      else { omode = 'chain'; ss('omode', 'chain'); osym = x[0]; ss('osym', osym); oexp = ''; $('oexp').innerHTML = ''; $('obox').innerHTML = '<span class="mu">loading...</span>'; }
+      drawOptTabs(); showOptMode(); loadOptView();
+    };
     a.appendChild(b);
   });
 }
@@ -4489,6 +4116,76 @@ async function loadOpt(){
   } catch(e){ $('obox').innerHTML = '<span class="mu">Could not load, trying again...</span>'; }
   finally { oBusy = false; }
 }
+/* ---------- Open Interest tab ---------- */
+const oiSgn = v => (v > 0 ? '+' : '') + oiF(v);
+function drawOIControls(j){
+  const mk = (id, list, cur, fn) => { const a = $(id); a.innerHTML = ''; list.forEach(x => { const b = document.createElement('button'); b.className = 'btn' + (x[0] === cur ? ' on' : ''); b.textContent = x[1]; b.onclick = () => fn(x[0]); a.appendChild(b); }); };
+  mk('oisymrow', [['NIFTY', 'NIFTY 50'], ['BANKNIFTY', 'BANK NIFTY']], oisym, v => { oisym = v; ss('oisym', v); oiexp = ''; $('oiexprow').innerHTML = ''; $('oibody').innerHTML = '<span class="mu">loading...</span>'; drawOIControls(null); loadOI(); });
+  mk('oiexprow', ((j && j.expiries) || []).map(e => [e, e.replace(/-(\d{4})$/, '')]), j ? j.expiry : oiexp, v => { oiexp = v; $('oibody').innerHTML = '<span class="mu">loading...</span>'; loadOI(); });
+  mk('oimoderow', [['oi', 'Open Interest'], ['chg', 'Change in OI']], oimode, v => { oimode = v; ss('oimode', v); if (lastOI) drawOI(lastOI); drawOIControls(lastOI); });
+}
+function oiNotes(j){
+  const T = j.totals, n = [], k0 = v => Math.round(v).toLocaleString('en-IN');
+  if (T.pcr != null) n.push('PCR ' + T.pcr.toFixed(2) + ': ' + (T.pcr >= 1.2 ? 'PUT OI is clearly bigger than CALL OI - the PUT side (support) is heavy.' : T.pcr <= 0.7 ? 'CALL OI is clearly bigger than PUT OI - the CALL side (resistance) is heavy.' : 'CALL and PUT OI are fairly balanced.'));
+  const a = T.ce_chg, b = T.pe_chg;
+  if (a || b){
+    let t = 'OI change since the previous close: CALL ' + oiSgn(a) + ', PUT ' + oiSgn(b) + ' - ';
+    if (a >= 0 && b >= 0) t += b > a ? 'more PUT OI than CALL OI was added: the support side is building faster.' : a > b ? 'more CALL OI than PUT OI was added: the resistance side is building faster.' : 'equal additions on both sides.';
+    else if (a <= 0 && b <= 0) t += b < a ? 'PUT OI is leaving faster: support is weakening.' : 'CALL OI is leaving faster: resistance is weakening.';
+    else t += b > 0 ? 'PUT OI is added while CALL OI is leaving: the ceiling is weakening and the floor is building.' : 'CALL OI is added while PUT OI is leaving: the floor is weakening and the ceiling is building.';
+    n.push(t);
+  }
+  const what = (x, side, add) => { const w = x.pc == null ? '' : (add ? (x.pc < 0 ? ', premium fell = ' + side + ' WRITING' : ', premium rose = ' + side + ' BUYING') : (x.pc < 0 ? ', premium fell = longs leaving' : ', premium rose = shorts covering')); return k0(x.k) + ' (' + oiSgn(x.chg) + w + ')'; };
+  if (j.ce_add.length) n.push('Biggest CALL addition: ' + what(j.ce_add[0], 'call', true) + '.');
+  if (j.pe_add.length) n.push('Biggest PUT addition: ' + what(j.pe_add[0], 'put', true) + '.');
+  if (j.ce_cut.length) n.push('Biggest CALL unwinding: ' + what(j.ce_cut[0], 'call', false) + ' - resistance there is weakening.');
+  if (j.pe_cut.length) n.push('Biggest PUT unwinding: ' + what(j.pe_cut[0], 'put', false) + ' - support there is weakening.');
+  const r = j.res, s = j.sup;
+  if (r || s) n.push('Nearest walls: ' + (r ? 'resistance ' + k0(r.strike) + ' (' + oiF(r.oi) + ', ' + Math.round(r.strike - j.spot) + ' pts above)' : '') + (r && s ? ', ' : '') + (s ? 'support ' + k0(s.strike) + ' (' + oiF(s.oi) + ', ' + Math.round(j.spot - s.strike) + ' pts below)' : '') + '.');
+  return n;
+}
+function drawOI(j){
+  lastOI = j;
+  const el = $('oibody');
+  if (!j || !j.ok){ el.innerHTML = '<span style="color:var(--or)">' + ((j && j.why) || 'Open Interest is not available.') + '</span>'; return; }
+  const T = j.totals, chg = oimode === 'chg';
+  let h = '<span class="mu">' + j.name + ' | spot <b style="color:var(--st)">' + fmt(j.spot) + '</b> | ATM <b style="color:var(--st)">' + Math.round(j.atm).toLocaleString('en-IN') + '</b> | expiry ' + j.expiry
+    + '<br>NSE data' + (j.stamp ? ' as of ' + j.stamp : '') + ' | updated ' + j.time + '</span>';
+  if (!j.live) h += '<div class="warn" style="border:1px solid var(--or);border-radius:3px;padding:6px 8px;margin:6px 0;font-size:12px">NSE is not answering now. This is the <b>last real data</b> (' + j.time + '), not live.</div>';
+  h += '<div class="jgrid">'
+    + jcell('CALL OI', '<span class="dn">' + oiF(T.ce_oi) + '</span> <span class="mu">' + oiSgn(T.ce_chg) + ' today</span>')
+    + jcell('PUT OI', '<span class="up">' + oiF(T.pe_oi) + '</span> <span class="mu">' + oiSgn(T.pe_chg) + ' today</span>')
+    + jcell('PCR', T.pcr == null ? '-' : '<span class="' + (T.pcr >= 1 ? 'up' : T.pcr < 0.7 ? 'dn' : '') + '">' + T.pcr.toFixed(2) + '</span>')
+    + jcell('Max pain', T.pain == null ? '-' : Math.round(T.pain).toLocaleString('en-IN'))
+    + jcell('Resistance (max CALL OI)', j.res ? '<span class="dn">' + Math.round(j.res.strike).toLocaleString('en-IN') + '</span>' : '-')
+    + jcell('Support (max PUT OI)', j.sup ? '<span class="up">' + Math.round(j.sup.strike).toLocaleString('en-IN') + '</span>' : '-') + '</div>';
+  h += '<ul class="oinotes">' + oiNotes(j).map(t => '<li>' + t + '</li>').join('') + '</ul>';
+  const rows = j.rows || [], val = (r, s) => chg ? r[s + '_chg'] : r[s + '_oi'];
+  const mx = Math.max(1, ...rows.map(r => Math.max(Math.abs(val(r, 'ce')), Math.abs(val(r, 'pe')))));
+  h += '<div class="oihd"><span style="color:var(--dn)">CALL ' + (chg ? 'OI change' : 'OI') + '</span><span>strike</span><span style="color:var(--up)">PUT ' + (chg ? 'OI change' : 'OI') + '</span></div>';
+  const txt = v => v === 0 ? '' : (chg ? oiSgn(v) : oiF(v));
+  rows.slice().reverse().forEach(r => {
+    const cv = val(r, 'ce'), pv = val(r, 'pe'), cw = Math.round(Math.abs(cv) / mx * 100), pw = Math.round(Math.abs(pv) / mx * 100);
+    h += '<div class="oir' + (r.k === j.atm ? ' atm' : '') + '">'
+      + '<div class="oic"><span class="oin">' + txt(cv) + '</span><span class="bw"><i class="ob ce' + (cv < 0 ? ' neg' : '') + '" style="width:' + cw + '%"></i></span></div>'
+      + '<div class="oik">' + Math.round(r.k).toLocaleString('en-IN') + '</div>'
+      + '<div class="oip"><span class="bw"><i class="ob pe' + (pv < 0 ? ' neg' : '') + '" style="width:' + pw + '%"></i></span><span class="oin">' + txt(pv) + '</span></div></div>';
+  });
+  el.innerHTML = h;
+}
+async function loadOI(){
+  if (oiBusy) return;
+  oiBusy = true;
+  const want = oisym;
+  try{
+    const j = await (await fetch('/oi?sym=' + oisym + '&exp=' + encodeURIComponent(oiexp) + '&_=' + Date.now())).json();
+    if (want !== oisym) return;
+    if (j.ok) oiexp = j.expiry;
+    drawOIControls(j.ok ? j : null); drawOI(j);
+  } catch(e){ if (!lastOI) $('oibody').innerHTML = '<span class="mu">Could not load, trying again...</span>'; }
+  finally { oiBusy = false; }
+}
+let lastOI = null;
 async function loadDD(){
   const el = $('dbox');
   try{
@@ -4513,7 +4210,7 @@ async function loadDD(){
   } catch(e){ if (!el.innerHTML || el.innerHTML.indexOf('loading') >= 0) el.innerHTML = '<span class="mu">Could not load (connection problem).</span>'; }
 }
 drawDTabs(); setInterval(() => { if (view === 'dd') loadDD(); }, 20000);
-drawOptTabs(); setInterval(() => { if (view === 'opt' && !document.hidden) loadOpt(); }, 15000);
+drawOptTabs(); showOptMode(); setInterval(() => { if (view === 'opt' && !document.hidden) loadOptView(); }, 15000);
 drawNSeg(); loadNews(); setInterval(loadNews, 90000);
 setInterval(() => { if (view === 'news' && nview === 'ev') loadEvents(); }, 60000);
 loadQuotes(); setInterval(loadQuotes, 5000);
@@ -5228,6 +4925,15 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 j = {"error": str(e)[:200]}
             self._send(200, "application/json", json.dumps(j).encode("utf-8"))
+        elif u.path == "/oi":
+            q = parse_qs(u.query)
+            try:
+                s_, e_ = q.get("sym", ["NIFTY"])[0].upper(), q.get("exp", [""])[0]
+                oc_seen[(s_, e_)] = time.time()
+                j = oc_oi(s_, e_)
+            except Exception as e:
+                j = {"ok": False, "why": "Could not load (%s)" % str(e)[:100]}
+            self._send(200, "application/json", json.dumps(j).encode("utf-8"))
         elif u.path == "/optchart":
             q = parse_qs(u.query)
             try:
@@ -5273,13 +4979,6 @@ class Handler(BaseHTTPRequestHandler):
             q = parse_qs(u.query)
             try:
                 body = json.dumps(oc_sr(clean_sym(q.get("sym", [DEFAULT_SYM])[0]))).encode("utf-8")
-            except Exception as e:
-                body = json.dumps({"ok": False, "why": "Could not load (%s)" % str(e)[:80]}).encode("utf-8")
-            self._send(200, "application/json", body)
-        elif u.path == "/pa":
-            q = parse_qs(u.query)
-            try:
-                body = json.dumps(price_action(clean_sym(q.get("sym", [DEFAULT_SYM])[0]), q.get("tf", ["15m"])[0])).encode("utf-8")
             except Exception as e:
                 body = json.dumps({"ok": False, "why": "Could not load (%s)" % str(e)[:80]}).encode("utf-8")
             self._send(200, "application/json", body)

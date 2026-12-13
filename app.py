@@ -2612,6 +2612,12 @@ h3{margin:0 0 10px;font-size:14px;font-weight:500;color:var(--st)}
 .oir .ob.ce{background:rgba(223,81,76,.78)}
 .oir .ob.pe{background:rgba(76,175,80,.78)}
 .oir .ob.neg{opacity:.5;background-image:repeating-linear-gradient(45deg,rgba(255,255,255,.7) 0 3px,transparent 3px 6px)}
+.hmgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:4px}
+.hmt{border-radius:4px;padding:6px 7px;color:#fff;min-height:64px;display:flex;flex-direction:column;justify-content:space-between;cursor:pointer;overflow:hidden}
+.hmt b{font-size:12px;font-weight:600;line-height:1.15;word-break:break-word}
+.hmt .p{font-size:10.5px;opacity:.92}
+.hmt .c{font-size:13px;font-weight:600}
+.hmt.ix{outline:2px solid var(--st);outline-offset:-2px}
 .oihd{display:grid;grid-template-columns:1fr 62px 1fr;font-size:11px;color:var(--mu);text-align:center;margin-top:8px}
 .oinotes{margin:6px 0 0;padding-left:16px;font-size:12.5px;line-height:1.55;color:var(--tx)}
 .jbox{background:transparent;border:1px solid var(--bd);border-radius:3px;padding:10px 12px;margin:0 0 10px;font-size:13px;line-height:1.55}
@@ -2756,6 +2762,17 @@ h3{margin:0 0 10px;font-size:14px;font-weight:500;color:var(--st)}
     <div id="s_sec" class="jbox"></div>
     <div class="jbox mu" style="font-size:12px">Nifty Live shows charts and plans only, it never places orders. Data: free Yahoo Finance, can be delayed.</div>
   </div></div></section>
+  <section class="view" id="v_hm"><div class="pad">
+    <h3>Heat map</h3>
+    <div class="scrollx" id="hmg" style="padding-left:0"></div>
+    <div class="scrollx" id="hms" style="padding-left:0"></div>
+    <div id="hmsum" style="font-size:12.5px;margin:6px 0;line-height:1.5"></div>
+    <div id="hmbox"><span class="mu">loading...</span></div>
+    <div class="how">
+      <p><b>How to read it:</b> every tile is one stock of the index. <b>Green = up, red = down</b> today (compared with the previous close); the stronger the colour, the bigger the move (full colour at 3% or more). Grey = almost unchanged. The first tile is the index itself.</p>
+      <p>Tap a tile to open that stock's chart. <b>A-Z / Gainers / Losers</b> changes the order. Prices come from Yahoo (free, can be delayed by a few minutes) and refresh every 30 seconds while this tab is open. The list of stocks follows the index but can differ slightly from the official one; if Yahoo does not know a stock it is left out and the count is shown.</p>
+    </div>
+  </div></section>
   <section class="view" id="v_news"><div class="pad">
     <div class="scrollx" id="nseg" style="padding-left:0"></div>
     <div id="nbox">
@@ -2830,6 +2847,7 @@ h3{margin:0 0 10px;font-size:14px;font-weight:500;color:var(--st)}
   <button id="n_opt" onclick="setView('opt')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/><path d="M12 4v16"/></svg>Options</button>
   <button id="n_jrnl" onclick="setView('jrnl')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h11a2 2 0 012 2v14H8a2 2 0 01-2-2z"/><path d="M6 18a2 2 0 012-2h11"/></svg>Journal</button>
   <button id="n_dd" onclick="setView('dd')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5l6 7 4-3 8 10"/><path d="M21 13v6h-6"/></svg>Drawdown</button>
+  <button id="n_hm" onclick="setView('hm')"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="7" height="7" rx="1"/><rect x="13.5" y="3.5" width="7" height="7" rx="1"/><rect x="3.5" y="13.5" width="7" height="7" rx="1"/><rect x="13.5" y="13.5" width="7" height="7" rx="1"/></svg>Heatmap</button>
   <button id="n_news" onclick="setView('news')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h12v14H7a2 2 0 01-2-2z"/><path d="M17 9h2.5v8a2 2 0 01-2 2"/><path d="M8 9h6M8 13h6"/></svg>News<i id="ndot"></i></button>
 </div>
 </div>
@@ -2907,7 +2925,7 @@ function fixRange(){
 function setView(v){
   if (wide() && v === 'watch') v = 'chart';
   view = v; if (v !== 'set') ss('view', v);                       // settings is a side screen: reopening the app returns to the last tab
-  ['watch','chart','sigs','fib','plan15','plan','opt','jrnl','dd','news','set'].forEach(x => {
+  ['watch','chart','sigs','fib','plan15','plan','opt','jrnl','dd','hm','news','set'].forEach(x => {
     $('v_' + x).classList.toggle('on', x === v);
     if ($('n_' + x)) $('n_' + x).classList.toggle('on', x === v);
   });
@@ -2915,6 +2933,7 @@ function setView(v){
   if (v === 'chart') setTimeout(fixRange, 80);
   if (v === 'jrnl') loadJournal();
   if (v === 'dd') loadDD();
+  if (v === 'hm'){ drawHMTabs(); loadHM(); }
   if (v === 'opt'){ showOptMode(); loadOptView(); }
   if (v === 'fib') loadFib();
   if (v === 'news'){ ss('nseen', String(Math.floor(Date.now() / 1000))); $('ndot').style.display = 'none'; loadNews(); if (nview === 'ev') loadEvents(); }
@@ -3756,7 +3775,7 @@ function applyLast(L, ws){
   $('st').innerHTML = 'Supertrend: <b class="' + (L.st === 'GREEN' ? 'up' : 'dn') + '">' + L.st + '</b>';
   $('ema').textContent = 'EMA20: ' + L.ema.toFixed(2);
   $('mkt').innerHTML = 'Market <b class="' + (L.market === 'OPEN' ? 'up' : '') + '">' + L.market + '</b>';
-  $('upd').textContent = '| updated ' + L.time + (L.lag != null ? ' | price is ' + L.lag + ' s old at Yahoo' : ' (Yahoo data, may be delayed)') + (dispErr ? ' | display problem: ' + dispErr : '') + ' | build oi1';
+  $('upd').textContent = '| updated ' + L.time + (L.lag != null ? ' | price is ' + L.lag + ' s old at Yahoo' : ' (Yahoo data, may be delayed)') + (dispErr ? ' | display problem: ' + dispErr : '') + ' | build hm1';
   document.title = nm(ws) + ' ' + fmt(L.price);
 }
 async function tickLive(){
@@ -3906,7 +3925,7 @@ async function prefetchAll(){
 
 applyTheme();
 if (wide() && view === 'watch') view = 'chart';
-if (['watch','chart','sigs','fib','plan15','plan','jrnl','dd','news'].indexOf(view) < 0) view = 'chart';
+if (['watch','chart','sigs','fib','plan15','plan','jrnl','dd','hm','news'].indexOf(view) < 0) view = 'chart';
 drawProfile();
 $('nm').textContent = nm(sym);
 setView(view);
@@ -4209,6 +4228,46 @@ async function loadDD(){
     }).join('');
   } catch(e){ if (!el.innerHTML || el.innerHTML.indexOf('loading') >= 0) el.innerHTML = '<span class="mu">Could not load (connection problem).</span>'; }
 }
+/* ---------- Heat map ---------- */
+let hmGroup = ls('hmg', 'nifty50'), hmSort = ls('hms', 'az'), hmBusy = false, lastHM = null;
+if (hmGroup !== 'nifty50' && hmGroup !== 'banknifty') hmGroup = 'nifty50';
+if (['az', 'gain', 'loss'].indexOf(hmSort) < 0) hmSort = 'az';
+function hmColor(p){                                  // grey at 0%, full green / red at +-3%
+  const t = Math.pow(Math.min(Math.abs(p) / 3, 1), 0.8), a = [120, 144, 156], b = p >= 0 ? [46, 125, 50] : [198, 40, 40];
+  return 'rgb(' + a.map((x, i) => Math.round(x + (b[i] - x) * t)).join(',') + ')';
+}
+function drawHMTabs(){
+  const mk = (id, list, cur, fn) => { const a = $(id); a.innerHTML = ''; list.forEach(x => { const b = document.createElement('button'); b.className = 'btn' + (x[0] === cur ? ' on' : ''); b.textContent = x[1]; b.onclick = () => fn(x[0]); a.appendChild(b); }); };
+  mk('hmg', [['nifty50', 'Nifty 50'], ['banknifty', 'Bank Nifty']], hmGroup, v => { hmGroup = v; ss('hmg', v); lastHM = null; $('hmbox').innerHTML = '<span class="mu">loading...</span>'; $('hmsum').innerHTML = ''; drawHMTabs(); loadHM(); });
+  mk('hms', [['az', 'A-Z'], ['gain', 'Gainers first'], ['loss', 'Losers first']], hmSort, v => { hmSort = v; ss('hms', v); drawHMTabs(); if (lastHM) drawHM(lastHM); });
+}
+function hmTile(r, ix){
+  const up = r.pct >= 0, nm = ix ? r.s : r.s;
+  return '<div class="hmt' + (ix ? ' ix' : '') + '" style="background:' + hmColor(r.pct) + '" onclick="selectSym(\'' + r.y.replace(/'/g, '') + '\')" title="' + nm + ' ' + fmt(r.price) + '">'
+    + '<b>' + nm + '</b><span class="p">' + fmt(r.price) + '</span><span class="c">' + (up ? '+' : '') + r.pct.toFixed(2) + '%</span></div>';
+}
+function drawHM(j){
+  lastHM = j;
+  if (!j || !j.ok){ $('hmbox').innerHTML = '<span style="color:var(--or)">' + ((j && j.why) || 'Heat map is not available.') + '</span>'; $('hmsum').innerHTML = ''; return; }
+  const rows = j.rows.slice();
+  if (hmSort === 'gain') rows.sort((a, b) => b.pct - a.pct); else if (hmSort === 'loss') rows.sort((a, b) => a.pct - b.pct); else rows.sort((a, b) => a.s < b.s ? -1 : 1);
+  $('hmsum').innerHTML = '<b>' + j.name + '</b> | <span class="up">' + j.adv + ' up</span> | <span class="dn">' + j.dec + ' down</span>' + (j.unch ? ' | ' + j.unch + ' flat' : '')
+    + ' | average <b class="' + (j.avg >= 0 ? 'up' : 'dn') + '">' + (j.avg >= 0 ? '+' : '') + j.avg.toFixed(2) + '%</b><br><span class="mu">Market ' + j.market + ' | updated ' + j.time
+    + (j.missing ? ' | ' + j.missing + ' of ' + j.total + ' stocks had no price' : '') + '</span>';
+  $('hmbox').innerHTML = '<div class="hmgrid">' + (j.index ? hmTile(j.index, true) : '') + rows.map(r => hmTile(r, false)).join('') + '</div>';
+}
+async function loadHM(){
+  if (hmBusy) return;
+  hmBusy = true;
+  const want = hmGroup;
+  try{
+    const j = await (await fetch('/heatmap?g=' + want + '&_=' + Date.now())).json();
+    if (want !== hmGroup) return;
+    drawHM(j);
+  } catch(e){ if (!lastHM) $('hmbox').innerHTML = '<span class="mu">Could not load, trying again...</span>'; }
+  finally { hmBusy = false; }
+}
+drawHMTabs(); setInterval(() => { if (view === 'hm' && !document.hidden) loadHM(); }, 30000);
 drawDTabs(); setInterval(() => { if (view === 'dd') loadDD(); }, 20000);
 drawOptTabs(); showOptMode(); setInterval(() => { if (view === 'opt' && !document.hidden) loadOptView(); }, 15000);
 drawNSeg(); loadNews(); setInterval(loadNews, 90000);
@@ -4246,6 +4305,44 @@ def quote(sym):
     except Exception as e:
         v = dict(sym=sym, error=str(e)[:80])
     quote_cache[sym] = {"v": v, "t": time.time()}
+    return v
+
+
+# ---------------- Heat map: every stock of an index as a coloured tile (green = up, red = down) ----------------
+# Tickers checked against NSE's live list (Dec 2026): Tata Motors is now TMPV, Zomato is ETERNAL. The index can change its members, so the list may
+# differ a little from the official one - a ticker Yahoo does not know is simply left out (the tab says how many).
+HM_GROUPS = {
+    "nifty50": ("Nifty 50", "^NSEI", "NIFTY 50", [
+        "ADANIENT", "ADANIPORTS", "APOLLOHOSP", "ASIANPAINT", "AXISBANK", "BAJAJ-AUTO", "BAJAJFINSV", "BAJFINANCE", "BEL", "BHARTIARTL",
+        "CIPLA", "COALINDIA", "DRREDDY", "EICHERMOT", "ETERNAL", "GRASIM", "HCLTECH", "HDFCBANK", "HDFCLIFE", "HINDALCO",
+        "HINDUNILVR", "ICICIBANK", "INDIGO", "INFY", "ITC", "JIOFIN", "JSWSTEEL", "KOTAKBANK", "LT", "M&M",
+        "MARUTI", "MAXHEALTH", "NESTLEIND", "NTPC", "ONGC", "POWERGRID", "RELIANCE", "SBILIFE", "SBIN", "SHRIRAMFIN",
+        "SUNPHARMA", "TATACONSUM", "TATASTEEL", "TCS", "TECHM", "TITAN", "TMPV", "TRENT", "ULTRACEMCO", "WIPRO"]),
+    "banknifty": ("Bank Nifty", "^NSEBANK", "BANK NIFTY", [
+        "AUBANK", "AXISBANK", "BANKBARODA", "CANBK", "FEDERALBNK", "HDFCBANK", "ICICIBANK", "IDFCFIRSTB", "INDUSINDBK", "KOTAKBANK", "PNB", "SBIN"]),
+}
+hm_cache = {}
+
+
+def heatmap(group):
+    g = group if group in HM_GROUPS else "nifty50"
+    status = market_status()
+    c = hm_cache.get(g)
+    if c and time.time() - c["t"] < (20 if status == "OPEN" else 90):
+        return c["v"]
+    name, isym, iname, syms = HM_GROUPS[g]
+    with ThreadPoolExecutor(max_workers=10) as ex:
+        res = list(ex.map(quote, [x + ".NS" for x in syms] + [isym]))
+    rows = [dict(s=x, y=q["sym"], price=q["price"], chg=q["chg"], pct=q["pct"]) for x, q in zip(syms, res[:-1]) if "error" not in q]
+    iq = res[-1]
+    pcts = [r["pct"] for r in rows]
+    v = dict(ok=bool(rows), group=g, name=name, rows=rows, total=len(syms), missing=len(syms) - len(rows),
+             adv=sum(1 for p in pcts if p > 0), dec=sum(1 for p in pcts if p < 0), unch=sum(1 for p in pcts if p == 0),
+             avg=round(sum(pcts) / len(pcts), 2) if pcts else 0.0, market=status, time=label_ist(int(time.time())),
+             index=(dict(s=iname, y=isym, price=iq["price"], chg=iq["chg"], pct=iq["pct"]) if "error" not in iq else None))
+    if not rows:
+        v["why"] = "Yahoo did not send any prices right now. Try again in a minute."
+    hm_cache[g] = {"v": v, "t": time.time()}
     return v
 
 
@@ -4996,6 +5093,12 @@ class Handler(BaseHTTPRequestHandler):
             sym = clean_sym(q.get("sym", [DEFAULT_SYM])[0])
             with sig_lock:
                 body = json.dumps(all_signals(sym)).encode("utf-8")
+            self._send(200, "application/json", body)
+        elif u.path == "/heatmap":
+            try:
+                body = json.dumps(heatmap(parse_qs(u.query).get("g", ["nifty50"])[0])).encode("utf-8")
+            except Exception as e:
+                body = json.dumps({"ok": False, "why": "Could not load (%s)" % str(e)[:100]}).encode("utf-8")
             self._send(200, "application/json", body)
         elif u.path == "/quotes":
             names = [clean_sym(x) for x in parse_qs(u.query).get("syms", [""])[0].split(",") if x.strip()][:30]

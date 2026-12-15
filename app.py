@@ -463,6 +463,26 @@ def add_special(df, sec):
 yahoo_cool = [0.0]                       # Yahoo answered "429 too many requests" -> everybody slows down until this time
 
 
+def live_price_fix(df, px, tick, sec):
+    """Yahoo's newest candle can be a few seconds behind Yahoo's own quote price (meta.regularMarketPrice). While the market is open and that quote
+    belongs to the newest candle, the quote price becomes its close (high / low stretched), so the price, EMA20 and Supertrend follow the market sooner."""
+    try:
+        if not px or not tick or df.empty or market_status() != "OPEN":
+            return df
+        px, tick, last = float(px), int(tick), int(df["time"].iloc[-1])
+        same = ((tick + SHIFT) // 86400 == (last + SHIFT) // 86400) if sec >= 86400 else (last <= tick < last + sec + 60)
+        i = df.index[-1]
+        old = float(df.at[i, "close"])
+        if not same or px <= 0 or px == old or abs(px - old) > 0.05 * px:          # other candle, no change, or a bad tick (> 5%): leave it
+            return df
+        df.at[i, "close"] = px
+        df.at[i, "high"] = max(float(df.at[i, "high"]), px)
+        df.at[i, "low"] = min(float(df.at[i, "low"]), px)
+    except Exception:
+        pass
+    return df
+
+
 def fetch(tf, sym=DEFAULT_SYM, recent=False):
     """recent=True: only the last session (small answer, much faster) - used for the 0.5 s live updates."""
     if tf == "4h":                       # Yahoo has no 4h: built from 1h candles (09:15-13:15 and 13:15-15:30, like Indian platforms)
@@ -480,8 +500,10 @@ def fetch(tf, sym=DEFAULT_SYM, recent=False):
             prm = {"interval": interval, "range": rng, "includePrePost": "true" if interval not in ("1d", "1wk", "1mo") else "false"}
             if recent:
                 prm["_"] = str(int(time.time() * 1000))      # unique URL every time: Yahoo's edge cache cannot hand back an old copy
+            t_req = time.time()
             r = http.get(url, params=prm, headers=HEADERS, timeout=8)
             r.raise_for_status()
+            rt_ms = int((time.time() - t_req) * 1000)                  # how long Yahoo needed to answer (shown in the footer)
             res = r.json()["chart"]["result"][0]
             q = res["indicators"]["quote"][0]
             df = pd.DataFrame({"time": res["timestamp"], "open": q["open"], "high": q["high"],
@@ -495,7 +517,9 @@ def fetch(tf, sym=DEFAULT_SYM, recent=False):
             if len(df) < (1 if recent else 30):
                 raise RuntimeError("Yahoo returned too little data")
             tick = res.get("meta", {}).get("regularMarketTime")
+            df = live_price_fix(df, res.get("meta", {}).get("regularMarketPrice"), tick, TFS[tf][2])
             df.attrs["tick"] = tick
+            df.attrs["rt"] = rt_ms
             if recent and host == "query1" and tick and time.time() - tick > 20 and market_status() == "OPEN":
                 cand = df                                    # price looks old: ask the second Yahoo server too, keep the newer answer
                 continue
@@ -2253,7 +2277,7 @@ def make_last(df, d, lag):
     price = float(df.close.iloc[-1])
     return dict(price=price, chg=price - prev_close, chg_pct=(price - prev_close) / prev_close * 100,
                 st="GREEN" if d[-1] == 1 else "RED", ema=float(df.ema.iloc[-1]),
-                market=market_status(), lag=lag,
+                market=market_status(), lag=lag, rt=df.attrs.get("rt"),
                 time=(dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=SHIFT)).strftime("%d-%b %H:%M:%S IST"))
 
 
@@ -3775,7 +3799,7 @@ function applyLast(L, ws){
   $('st').innerHTML = 'Supertrend: <b class="' + (L.st === 'GREEN' ? 'up' : 'dn') + '">' + L.st + '</b>';
   $('ema').textContent = 'EMA20: ' + L.ema.toFixed(2);
   $('mkt').innerHTML = 'Market <b class="' + (L.market === 'OPEN' ? 'up' : '') + '">' + L.market + '</b>';
-  $('upd').textContent = '| updated ' + L.time + (L.lag != null ? ' | price is ' + L.lag + ' s old at Yahoo' : ' (Yahoo data, may be delayed)') + (dispErr ? ' | display problem: ' + dispErr : '') + ' | build hm1';
+  $('upd').textContent = '| updated ' + L.time + (L.lag != null ? ' | price is ' + L.lag + ' s old at Yahoo' + (L.rt != null ? ' (reply ' + L.rt + ' ms)' : '') : ' (Yahoo data, may be delayed)') + (dispErr ? ' | display problem: ' + dispErr : '') + ' | build fp1';
   document.title = nm(ws) + ' ' + fmt(L.price);
 }
 async function tickLive(){
@@ -4721,7 +4745,7 @@ def refresher():
         if time.time() < yahoo_cool[0]:
             time.sleep(4)                                    # Yahoo is complaining: go slow for a while
         else:
-            time.sleep(0.5 if market_status() == "OPEN" else 10)
+            time.sleep(0.25 if market_status() == "OPEN" else 10)
 
 
 class Handler(BaseHTTPRequestHandler):

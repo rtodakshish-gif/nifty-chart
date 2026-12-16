@@ -2609,6 +2609,13 @@ html,body{margin:0;height:100%;background:var(--bg);color:var(--tx);font-family:
 #biasbox td,#biasbox th{padding:2px 4px;text-align:left;font-weight:400;border-top:1px solid var(--bd)}
 #stat{padding:0 12px 4px;font-size:12px;color:var(--mu);display:flex;gap:12px;flex-wrap:wrap}
 #stat #ema{color:#8e5fb5}
+#tfs{gap:4px}
+#tfs .btn{padding:5px 8px}
+#tfs #b_pop{padding:5px 8px;display:flex;align-items:center;gap:4px}
+#tfs #b_pop svg{width:15px;height:15px;display:block}
+body.cfs #hd,body.cfs #nav,body.cfs #chips,body.cfs #pl,body.cfs #stat,body.cfs #bias,body.cfs #hunt,body.cfs #rsbox,body.cfs #osbox,body.cfs #foot{display:none!important}
+body.cfs #ch{padding:6px 12px 0}
+body.cfs #chart{min-height:0}
 #chart{flex:1;min-height:180px}
 #foot{padding:4px 12px 6px;font-size:11px;color:var(--mu)}
 /* signals / plan */
@@ -2716,7 +2723,7 @@ h3{margin:0 0 10px;font-size:14px;font-weight:500;color:var(--st)}
   <section class="view" id="v_chart">
     <div id="ch"><span id="nm">NIFTY 50</span><b id="price">loading...</b><span id="chg"></span><span id="mkt"></span></div>
     <div class="scrollx" id="tfs"></div>
-    <div class="scrollx"><button class="btn" id="b_ref" onclick="hardRefresh()">&#8635; Refresh</button><button class="btn" id="b_str" onclick="toggleStruct()">Structure</button><button class="btn" id="b_sr" onclick="toggleSR()">Support/Resistance</button><button class="btn" id="b_fib" onclick="fibToggleChart()">Fib Retracement</button><button class="btn" id="b_os" onclick="toggleOS()">Option Chain S&amp;R</button><button class="btn" id="b_pl" onclick="togglePlanner()">Planner</button></div>
+    <div class="scrollx" id="chips"><button class="btn" id="b_ref" onclick="hardRefresh()">&#8635; Refresh</button><button class="btn" id="b_str" onclick="toggleStruct()">Structure</button><button class="btn" id="b_sr" onclick="toggleSR()">Support/Resistance</button><button class="btn" id="b_fib" onclick="fibToggleChart()">Fib Retracement</button><button class="btn" id="b_os" onclick="toggleOS()">Option Chain S&amp;R</button><button class="btn" id="b_pl" onclick="togglePlanner()">Planner</button></div>
     <div id="pl">
       <div class="plg">
         <div><label for="pl_e">Entry</label><input id="pl_e" inputmode="decimal" autocomplete="off"></div>
@@ -2947,6 +2954,7 @@ function fixRange(){
   }
 }
 function setView(v){
+  if (v !== 'chart' && document.body.classList.contains('cfs')) chartFull(false);
   if (wide() && v === 'watch') v = 'chart';
   view = v; if (v !== 'set') ss('view', v);                       // settings is a side screen: reopening the app returns to the last tab
   ['watch','chart','sigs','fib','plan15','plan','opt','jrnl','dd','hm','news','set'].forEach(x => {
@@ -2979,6 +2987,23 @@ TFS.forEach(x => {
   };
   tbox.appendChild(b);
 });
+const POP_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>';
+const EXIT_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></svg>';
+const popBtn = document.createElement('button');                 // pop-out: the chart fills the whole screen
+popBtn.className = 'btn'; popBtn.id = 'b_pop'; popBtn.innerHTML = POP_SVG; popBtn.title = 'Full screen'; popBtn.setAttribute('aria-label', 'Full screen chart');
+popBtn.onclick = () => chartFull(!document.body.classList.contains('cfs'));
+tbox.appendChild(popBtn);
+function chartFull(on){
+  document.body.classList.toggle('cfs', !!on);
+  popBtn.innerHTML = on ? EXIT_SVG : POP_SVG; popBtn.title = on ? 'Exit full screen' : 'Full screen';
+  popBtn.className = 'btn' + (on ? ' on' : '');
+  try {                                                           // also hide the browser's own bars where the phone allows it
+    if (on && document.documentElement.requestFullscreen && !document.fullscreenElement) document.documentElement.requestFullscreen().catch(() => {});
+    else if (!on && document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  } catch(e){}
+  setTimeout(() => { try { chart.timeScale().scrollToRealTime(); } catch(e){} }, 250);
+}
+document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement && document.body.classList.contains('cfs')) chartFull(false); });
 function mark(){ TFS.forEach(x => $('tf_' + x).className = 'btn' + (x === tf ? ' on' : '')); }
 mark();
 
@@ -3799,7 +3824,7 @@ function applyLast(L, ws){
   $('st').innerHTML = 'Supertrend: <b class="' + (L.st === 'GREEN' ? 'up' : 'dn') + '">' + L.st + '</b>';
   $('ema').textContent = 'EMA20: ' + L.ema.toFixed(2);
   $('mkt').innerHTML = 'Market <b class="' + (L.market === 'OPEN' ? 'up' : '') + '">' + L.market + '</b>';
-  $('upd').textContent = '| updated ' + L.time + (L.lag != null ? ' | price is ' + L.lag + ' s old at Yahoo' + (L.rt != null ? ' (reply ' + L.rt + ' ms)' : '') : ' (Yahoo data, may be delayed)') + (dispErr ? ' | display problem: ' + dispErr : '') + ' | build fp1';
+  $('upd').textContent = '| updated ' + L.time + (L.lag != null ? ' | price is ' + L.lag + ' s old at Yahoo' + (L.rt != null ? ' (reply ' + L.rt + ' ms)' : '') : ' (Yahoo data, may be delayed)') + (dispErr ? ' | display problem: ' + dispErr : '') + ' | build fs1';
   document.title = nm(ws) + ' ' + fmt(L.price);
 }
 async function tickLive(){

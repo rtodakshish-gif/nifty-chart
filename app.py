@@ -2580,6 +2580,7 @@ html,body{margin:0;height:100%;background:var(--bg);color:var(--tx);font-family:
 .tg.hi,.tg.bear{color:var(--dn)}.tg.bull{color:var(--up)}.tg.neu{color:var(--mu)}
 #nav button.on{color:var(--bl)}
 @media(min-width:900px){#v_watch{display:flex!important;flex:none;width:340px;border-right:1px solid var(--bd)}#n_watch{display:none}}
+body.cfs #v_watch{display:none!important}
 /* watchlist */
 #wtools{display:flex;gap:6px;padding:8px 12px;border-bottom:1px solid var(--bd)}
 #wtools input{flex:1;min-width:0;background:var(--bg);color:var(--tx);border:1px solid var(--bd);border-radius:3px;padding:7px 9px;font-size:13px;font-family:inherit}
@@ -3824,7 +3825,7 @@ function applyLast(L, ws){
   $('st').innerHTML = 'Supertrend: <b class="' + (L.st === 'GREEN' ? 'up' : 'dn') + '">' + L.st + '</b>';
   $('ema').textContent = 'EMA20: ' + L.ema.toFixed(2);
   $('mkt').innerHTML = 'Market <b class="' + (L.market === 'OPEN' ? 'up' : '') + '">' + L.market + '</b>';
-  $('upd').textContent = '| updated ' + L.time + (L.lag != null ? ' | price is ' + L.lag + ' s old at Yahoo' + (L.rt != null ? ' (reply ' + L.rt + ' ms)' : '') : ' (Yahoo data, may be delayed)') + (dispErr ? ' | display problem: ' + dispErr : '') + ' | build fs1';
+  $('upd').textContent = '| updated ' + L.time + (L.lag != null ? ' | price is ' + L.lag + ' s old at Yahoo' + (L.rt != null ? ' (reply ' + L.rt + ' ms)' : '') : ' (Yahoo data, may be delayed)') + (dispErr ? ' | display problem: ' + dispErr : '') + ' | build fs2';
   document.title = nm(ws) + ' ' + fmt(L.price);
 }
 async function tickLive(){

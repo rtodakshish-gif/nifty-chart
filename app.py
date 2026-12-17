@@ -3418,14 +3418,18 @@ function biasRows(b, tfs){                                                      
     return '<span class="bx ' + bcls(d) + '" title="' + (r ? 'Supertrend ' + r.st + ', close ' + r.ema + ' EMA20, structure ' + r.struct : 'not enough data') + '">' + BL[k] + ' ' + bsym(d) + '</span>'; }).join('');
 }
 function biasWhy(b){                                                            // why a time frame is not up/down: which of the 3 checks fails
-  let h = '';
+  let h = '', any = false;
   Object.keys(b.tfs).forEach(k => { const r = b.tfs[k];
     if (!r){ h += '<br>' + BL[k] + ': not enough data'; return; }
     if (r.dir !== 0) return;
-    const bull = r.st === 'GREEN', want = bull ? 'BULL' : 'BEAR', ok = x => x ? '<span class="up">&#10003;</span>' : '<span class="dn">&#10007;</span>';
-    h += '<br><b>' + BL[k] + '</b> Supertrend ' + r.st + ' ' + ok(true) + ' | close ' + (r.ema === 'on' ? 'on' : r.ema) + ' EMA20 ' + ok(bull ? r.ema === 'above' : r.ema === 'below')
-      + ' | structure ' + r.struct + ' ' + ok(r.struct === want) + (r.struct !== want ? ' - waiting for ' + want.toLowerCase() + ' structure' : '');
+    any = true;
+    const bull = r.st === 'GREEN', want = bull ? 'BULL' : 'BEAR', needE = bull ? 'above' : 'below', ok = x => x ? '<span class="up">&#10003;</span>' : '<span class="dn">&#10007;</span>';
+    const eOk = r.ema === needE, sOk = r.struct === want;
+    h += '<br><b>' + BL[k] + '</b> Supertrend ' + r.st + ' ' + ok(true)
+      + ' | close is ' + (r.ema === 'on' ? 'ON' : r.ema.toUpperCase()) + ' the EMA20 ' + ok(eOk) + (eOk ? '' : ' <i>(' + (bull ? 'bullish' : 'bearish') + ' needs close ' + needE.toUpperCase() + ')</i>')
+      + ' | structure ' + r.struct + ' ' + ok(sOk) + (sOk ? '' : ' <i>(needs ' + want + ')</i>');
   });
+  if (any) h += '<br><i>&#10003; = agrees with the Supertrend colour, &#10007; = does not. All 3 must agree, otherwise that time frame is neutral (&#9679;).</i>';
   return h;
 }
 function drawBias(){
@@ -3825,7 +3829,7 @@ function applyLast(L, ws){
   $('st').innerHTML = 'Supertrend: <b class="' + (L.st === 'GREEN' ? 'up' : 'dn') + '">' + L.st + '</b>';
   $('ema').textContent = 'EMA20: ' + L.ema.toFixed(2);
   $('mkt').innerHTML = 'Market <b class="' + (L.market === 'OPEN' ? 'up' : '') + '">' + L.market + '</b>';
-  $('upd').textContent = '| updated ' + L.time + (L.lag != null ? ' | price is ' + L.lag + ' s old at Yahoo' + (L.rt != null ? ' (reply ' + L.rt + ' ms)' : '') : ' (Yahoo data, may be delayed)') + (dispErr ? ' | display problem: ' + dispErr : '') + ' | build fs2';
+  $('upd').textContent = '| updated ' + L.time + (L.lag != null ? ' | price is ' + L.lag + ' s old at Yahoo' + (L.rt != null ? ' (reply ' + L.rt + ' ms)' : '') : ' (Yahoo data, may be delayed)') + (dispErr ? ' | display problem: ' + dispErr : '') + ' | build wy1';
   document.title = nm(ws) + ' ' + fmt(L.price);
 }
 async function tickLive(){

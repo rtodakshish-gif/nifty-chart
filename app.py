@@ -3197,7 +3197,7 @@ function drawFibLines(sw){
 function fibSetLv(v){ fibLv = fibParse(v); const t = fibLv.join(', '); ss('fibl', t); $('fibin').value = t; fibKey = ''; drawFibLines(lastFibChart); drawFib(); }
 function fibToggleChart(){ fibChart = !fibChart; ss('fibc', fibChart ? '1' : '0'); fibKey = ''; drawFibLines(lastFibChart); drawFib(); }
 /* ---------- Option chain S&R: OI walls (most Call OI above the price = resistance, most Put OI below = support) ---------- */
-let showOS = ls('os', '0') === '1', osLines = [], osKey = '', lastOS = null;
+let showOS = ls('os', '0') === '1', osLines = [], osKey = '', lastOS = null, osOpen = ls('osopen', '1') !== '0';
 function clearOS(){ osLines.forEach(x => { try { candles.removePriceLine(x); } catch(e){} }); osLines = []; osKey = ''; }
 function fmtL(v){ return v >= 1e5 ? (v / 1e5).toFixed(1) + 'L' : (v / 1e3).toFixed(0) + 'K'; }
 function drawOS(j){
@@ -3206,9 +3206,10 @@ function drawOS(j){
   const box = $('osbox');
   if (!showOS){ if (box) box.innerHTML = ''; clearOS(); return; }
   if (!j){ box.innerHTML = 'Option chain S&amp;R: loading...'; return; }
-  if (!j.ok){ clearOS(); box.innerHTML = '<span style="color:var(--or)">Option chain S&amp;R: ' + (j.why || 'not available') + '</span>'; return; }
-  box.innerHTML = '<b>Option chain S&amp;R</b> - ' + j.name + ', expiry ' + j.expiry + ' | ' + (j.live ? 'NSE live ' + j.time : '<span style="color:var(--or)">last real NSE data ' + j.time + ' (NSE not answering now)</span>')
-    + ' | PCR ' + (j.pcr == null ? '-' : j.pcr) + ' | Max pain ' + (j.pain == null ? '-' : fmt(j.pain)) + '<br><span class="mu">Red = Call OI walls (resistance), green = Put OI walls (support). Number = open interest (L = lakh).</span>';
+  const hb = '<button class="bhide" onclick="toggleOSInfo()">' + (osOpen ? 'Hide' : 'Show') + '</button>';        // hides only this text, the lines stay on the chart
+  if (!j.ok){ clearOS(); box.innerHTML = osOpen ? '<span style="color:var(--or)">Option chain S&amp;R: ' + (j.why || 'not available') + '</span> ' + hb : '<b>Option chain S&amp;R</b> ' + hb; return; }
+  box.innerHTML = '<b>Option chain S&amp;R</b> ' + hb + (!osOpen ? '' : ' - ' + j.name + ', expiry ' + j.expiry + ' | ' + (j.live ? 'NSE live ' + j.time : '<span style="color:var(--or)">last real NSE data ' + j.time + ' (NSE not answering now)</span>')
+    + ' | PCR ' + (j.pcr == null ? '-' : j.pcr) + ' | Max pain ' + (j.pain == null ? '-' : fmt(j.pain)) + '<br><span class="mu">Red = Call OI walls (resistance), green = Put OI walls (support). Number = open interest (L = lakh).</span>');
   const key = JSON.stringify([sym, j.res, j.sup, j.pain]);
   if (key === osKey) return;
   clearOS(); osKey = key;
@@ -3217,6 +3218,7 @@ function drawOS(j){
   (j.sup || []).forEach((w, i) => add(w.strike, '#2e7d32', w.strong ? 2 : 1, 0, 'OC S' + (i + 1) + ' ' + fmtL(w.oi)));
   if (j.pain) add(j.pain, '#8e24aa', 1, 2, 'Max pain');
 }
+function toggleOSInfo(){ osOpen = !osOpen; ss('osopen', osOpen ? '1' : '0'); drawOS(lastOS); }
 function toggleOS(){ showOS = !showOS; ss('os', showOS ? '1' : '0'); osKey = ''; if (showOS && !lastOS) loadOS(); drawOS(lastOS); }
 async function loadOS(){
   if (!showOS) return;
@@ -3829,7 +3831,7 @@ function applyLast(L, ws){
   $('st').innerHTML = 'Supertrend: <b class="' + (L.st === 'GREEN' ? 'up' : 'dn') + '">' + L.st + '</b>';
   $('ema').textContent = 'EMA20: ' + L.ema.toFixed(2);
   $('mkt').innerHTML = 'Market <b class="' + (L.market === 'OPEN' ? 'up' : '') + '">' + L.market + '</b>';
-  $('upd').textContent = '| updated ' + L.time + (L.lag != null ? ' | price is ' + L.lag + ' s old at Yahoo' + (L.rt != null ? ' (reply ' + L.rt + ' ms)' : '') : ' (Yahoo data, may be delayed)') + (dispErr ? ' | display problem: ' + dispErr : '') + ' | build wy1';
+  $('upd').textContent = '| updated ' + L.time + (L.lag != null ? ' | price is ' + L.lag + ' s old at Yahoo' + (L.rt != null ? ' (reply ' + L.rt + ' ms)' : '') : ' (Yahoo data, may be delayed)') + (dispErr ? ' | display problem: ' + dispErr : '') + ' | build oh1';
   document.title = nm(ws) + ' ' + fmt(L.price);
 }
 async function tickLive(){

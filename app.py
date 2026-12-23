@@ -104,7 +104,7 @@ APP_PASSWORD = os.environ.get("APP_PASSWORD", "")
 AUTH_DAYS = 30                           # stay logged in on this phone for 30 days
 AUTH_COOKIE = "nl_auth"
 AUTH_MAX_FAILS, AUTH_LOCK_SECS = 5, 900  # 5 wrong passwords -> that address is locked for 15 minutes
-PUBLIC_PATHS = ("/healthz", "/manifest.json", "/sw.js", "/icon-192.png", "/icon-512.png", "/icon-maskable-512.png", "/favicon.ico", "/logout", "/fp/challenge",
+PUBLIC_PATHS = ("/healthz", "/manifest.json", "/sw.js", "/icon-192.png", "/icon-512.png", "/icon-maskable-512.png", "/favicon.ico", "/logout", "/fp/challenge", "/face/login", "/face.js",
                 "/.well-known/assetlinks.json")   # uptime ping + install icons only: no data
 auth_fail = {}                           # ip -> [wrong tries, time of first one]
 auth_lock = threading.Lock()
@@ -294,6 +294,115 @@ def fp_check_login(body, rp, origin):
     return ""
 
 
+# ---------------- face lock (camera, matched on the phone) ----------------
+# The face is matched ON THE PHONE (descriptors stay in the phone's storage). The server only hands out a signed "face blob" after the password login and
+# accepts it again for /face/login. It is a convenience lock: a photo / video of you may fool it. Password and fingerprint keep working.
+def face_register():
+    return fp_sign(b64u(json.dumps({"k": "face", "id": os.urandom(8).hex(), "t": int(time.time())}).encode("utf-8")))
+
+
+def face_check(body):
+    p = fp_unsign(body.get("blob", ""))
+    if not p:
+        return "revoked"
+    try:
+        info = json.loads(b64u_d(p))
+    except Exception:
+        return "revoked"
+    return "" if isinstance(info, dict) and info.get("k") == "face" else "revoked"
+
+
+FACE_JS = r"""/* Nifty Live face lock: face matching runs on the phone (face-api, tiny models). No photo ever leaves the phone. */
+window.Face = (function(){
+  const CFG = {liveness: true, thresh: 0.5, timeout: 30000, enrollTimeout: 60000,
+    lib: 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/dist/face-api.js',
+    models: 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/model/'};
+  let ready = null;
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const dist = (a, b) => { let s = 0; for (let i = 0; i < a.length; i++){ const d = a[i] - b[i]; s += d * d; } return Math.sqrt(s); };
+  const dd = (p, q) => Math.hypot(p.x - q.x, p.y - q.y);
+  function ear(lm){                                   // eye aspect ratio: small number = eye closed
+    const f = e => (dd(e[1], e[5]) + dd(e[2], e[4])) / (2 * dd(e[0], e[3]) || 1);
+    return (f(lm.getLeftEye()) + f(lm.getRightEye())) / 2;
+  }
+  function yaw(lm){ const p = lm.positions; return (p[30].x - p[0].x) / ((p[16].x - p[0].x) || 1); }   // ~0.5 = looking straight
+  function loadScript(u){
+    return new Promise((ok, no) => {
+      if (window.faceapi) return ok();
+      const s = document.createElement('script'); s.src = u; s.onload = ok;
+      s.onerror = () => no(new Error('could not load the face library (check internet)')); document.head.appendChild(s);
+    });
+  }
+  function load(say){
+    if (!ready) ready = (async () => {
+      say && say('Loading face models (first time about 7 MB)...');
+      await loadScript(CFG.lib);
+      const f = window.faceapi;
+      await Promise.all([f.nets.tinyFaceDetector.loadFromUri(CFG.models), f.nets.faceLandmark68TinyNet.loadFromUri(CFG.models), f.nets.faceRecognitionNet.loadFromUri(CFG.models)]);
+    })().catch(e => { ready = null; throw e; });
+    return ready;
+  }
+  function ui(title){
+    const d = document.createElement('div');
+    d.style.cssText = 'position:fixed;inset:0;z-index:99999;background:#111;display:flex;flex-direction:column;align-items:center;justify-content:center;color:#fff;font:15px -apple-system,Roboto,sans-serif;padding:16px;text-align:center';
+    d.innerHTML = '<div style="font-size:18px;margin-bottom:14px"></div><video playsinline muted autoplay style="width:240px;height:240px;object-fit:cover;border-radius:50%;transform:scaleX(-1);background:#222"></video>'
+      + '<div class="fsay" style="margin:16px 0;min-height:44px;max-width:300px"></div><button style="padding:10px 30px;border:0;border-radius:4px;font-size:15px">Cancel</button>';
+    d.children[0].textContent = title; document.body.appendChild(d);
+    return {d: d, v: d.querySelector('video'), say: t => { d.querySelector('.fsay').textContent = t; }, cancel: d.querySelector('button')};
+  }
+  async function run(title, limit, step){
+    const o = ui(title); let stream = null, stop = false; o.cancel.onclick = () => { stop = true; };
+    try{
+      await load(o.say);
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error('camera is not available');
+      o.say('Starting camera...');
+      stream = await navigator.mediaDevices.getUserMedia({video: {facingMode: 'user', width: {ideal: 480}, height: {ideal: 480}}, audio: false});
+      o.v.srcObject = stream; await o.v.play();
+      const f = window.faceapi, opt = new f.TinyFaceDetectorOptions({inputSize: 224, scoreThreshold: 0.5}), t0 = Date.now();
+      while (!stop){
+        if (Date.now() - t0 > limit) throw new Error('took too long, try again');
+        let r = null;
+        try { r = await f.detectSingleFace(o.v, opt).withFaceLandmarks(true).withFaceDescriptor(); } catch (e) {}
+        const s = step(r); if (s === true) return true; o.say(s); await sleep(50);
+      }
+      throw new Error('cancelled');
+    } finally { if (stream) stream.getTracks().forEach(t => t.stop()); o.d.remove(); }
+  }
+  async function enroll(){
+    const arr = []; let last = 0;
+    await run('Scan your face', CFG.enrollTimeout, r => {
+      if (!r) return 'Show your face to the camera';
+      const y = yaw(r.landmarks); if (y < 0.38 || y > 0.62) return 'Look straight at the camera';
+      const now = Date.now(); if (now - last < 350) return 'Hold still... ' + arr.length + '/5';
+      const d = Array.from(r.descriptor);
+      if (arr.length && dist(d, arr[0]) > 0.55) return 'Hold still, only your face please';
+      arr.push(d); last = now; return arr.length >= 5 ? true : 'Hold still... ' + arr.length + '/5';
+    });
+    return arr;
+  }
+  async function verify(enrolled){
+    if (!enrolled || !enrolled.length) throw new Error('face is not set up');
+    let base = 0, closed = false, blinked = !CFG.liveness, matched = 0, lastMatch = 0;
+    return run('Look at the camera', CFG.timeout, r => {
+      if (!r) return 'Show your face to the camera';
+      const now = Date.now();
+      if (!blinked){
+        const e = ear(r.landmarks);
+        if (!closed){ base = Math.max(base * 0.995, e); if (base > 0 && e < base * 0.72) closed = true; }
+        else if (e > base * 0.85) blinked = true;
+      }
+      let m = 9; for (const x of enrolled) m = Math.min(m, dist(Array.from(r.descriptor), x));
+      if (m <= CFG.thresh){ matched++; lastMatch = now; }
+      if (blinked && matched >= 3 && now - lastMatch < 1500) return true;
+      if (!blinked) return matched >= 1 ? 'Now blink once' : 'Looking at you...';
+      return matched >= 1 ? 'Hold still...' : 'Face not matching';
+    });
+  }
+  return {CFG: CFG, enroll: enroll, verify: verify, load: load, _ear: ear, _yaw: yaw, _dist: dist};
+})();
+"""
+
+
 LOGIN_HTML = r"""<!doctype html><html lang="en" translate="no"><head><meta charset="utf-8"><meta name="google" content="notranslate"><title>Nifty Live</title>
 <meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#ffffff">
 <link rel="manifest" href="/manifest.json"><link rel="apple-touch-icon" href="/icon-192.png">
@@ -307,13 +416,15 @@ h1{margin:0 0 4px;font-size:22px;font-weight:500;color:var(--or)}p{margin:0 0 16
 input{width:100%;font-size:16px;padding:11px 10px;border:1px solid var(--bd);border-radius:3px;background:transparent;color:var(--tx);margin-bottom:12px}
 button{width:100%;font-size:15px;padding:11px;border:0;border-radius:3px;background:var(--bl);color:#fff;cursor:pointer}
 .err{color:var(--dn);font-size:13px;margin:0 0 12px}
-#fpbox{display:none;margin-bottom:14px}#fpbtn{background:#2e7d32}.or{font-size:12px;color:var(--mu);text-align:center;margin:0 0 12px}
+#fpbox,#facebox{display:none;margin-bottom:14px}#facebtn{background:#6a1b9a}#fpbtn{background:#2e7d32}.or{font-size:12px;color:var(--mu);text-align:center;margin:0 0 12px}
 </style></head><body><form method="post" action="/login" autocomplete="on">
 <h1>Nifty Live</h1><p>Private app.</p>
 __MSG__
 <div id="fpbox"><button type="button" id="fpbtn">Unlock with fingerprint</button><div class="err" id="fpmsg" style="margin:8px 0 0"></div><div class="or" style="margin-top:12px">or use the password</div></div>
+<div id="facebox"><button type="button" id="facebtn">Unlock with face</button><div class="err" id="fcmsg" style="margin:8px 0 0"></div><div class="or" style="margin-top:12px">or use the password</div></div>
 <input type="password" name="password" autocomplete="current-password" placeholder="Password" required>
 <button type="submit">Log in</button></form>
+<script src="/face.js"></script>
 <script>
 const b64 = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const unb64 = t => Uint8Array.from(atob(t.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
@@ -338,6 +449,23 @@ if (fpb && window.PublicKeyCredential){
   document.getElementById('fpbox').style.display = 'block';
   document.getElementById('fpbtn').onclick = unlock;
   setTimeout(unlock, 400);
+}
+let fcd = null, fcb = null; try { fcd = JSON.parse(localStorage.getItem('face') || 'null'); fcb = localStorage.getItem('fb'); } catch (e) {}
+async function faceUnlock(){
+  const m = document.getElementById('fcmsg'); m.textContent = '';
+  try{
+    await Face.verify(fcd);
+    const res = await fetch('/face/login', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({blob: fcb})});
+    const j = await res.json();
+    if (j.ok){ try { localStorage.setItem('lastActive', String(Date.now())); } catch (e) {} location.href = '/'; return; }
+    if (j.revoked){ try { localStorage.removeItem('face'); localStorage.removeItem('fb'); } catch (e) {} document.getElementById('facebox').style.display = 'none'; return; }
+    m.textContent = j.error || 'Face failed';
+  } catch (e) { m.textContent = ((e && e.message) || 'Face failed') + '. Tap the button again or use the password.'; }
+}
+if (fcd && fcb && navigator.mediaDevices){
+  document.getElementById('facebox').style.display = 'block';
+  document.getElementById('facebtn').onclick = faceUnlock;
+  if (!(fpb && window.PublicKeyCredential)) setTimeout(faceUnlock, 400);
 }
 </script></body></html>"""
 
@@ -2539,6 +2667,7 @@ PAGE = r"""<!doctype html><html lang="en" translate="no"><head><meta charset="ut
 <meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Nifty Live"><meta name="apple-mobile-web-app-status-bar-style" content="default">
 <link rel="apple-touch-icon" href="/icon-192.png">
+<script src="/face.js"></script>
 <script>try { if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {})); } catch(e){}
 window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); window.__inst = e; try { const b = document.getElementById('inst_btn'); if (b) b.style.display = ''; } catch(x){} });</script>
 <div id="ochart" onclick="if(event.target===this)closeOch()"><div class="sheet">
@@ -3831,7 +3960,7 @@ function applyLast(L, ws){
   $('st').innerHTML = 'Supertrend: <b class="' + (L.st === 'GREEN' ? 'up' : 'dn') + '">' + L.st + '</b>';
   $('ema').textContent = 'EMA20: ' + L.ema.toFixed(2);
   $('mkt').innerHTML = 'Market <b class="' + (L.market === 'OPEN' ? 'up' : '') + '">' + L.market + '</b>';
-  $('upd').textContent = '| updated ' + L.time + (L.lag != null ? ' | price is ' + L.lag + ' s old at Yahoo' + (L.rt != null ? ' (reply ' + L.rt + ' ms)' : '') : ' (Yahoo data, may be delayed)') + (dispErr ? ' | display problem: ' + dispErr : '') + ' | build oh1';
+  $('upd').textContent = '| updated ' + L.time + (L.lag != null ? ' | price is ' + L.lag + ' s old at Yahoo' + (L.rt != null ? ' (reply ' + L.rt + ' ms)' : '') : ' (Yahoo data, may be delayed)') + (dispErr ? ' | display problem: ' + dispErr : '') + ' | build fl1';
   document.title = nm(ws) + ' ' + fmt(L.price);
 }
 async function tickLive(){
@@ -3869,7 +3998,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden){ tic
 /* ---------- fingerprint lock (needs the password login ON) ---------- */
 const FPL = [['0', 'as soon as I leave'], ['1', '1 minute'], ['5', '5 minutes'], ['15', '15 minutes'], ['-1', 'never']];
 function fpMustLock(){                                     // fingerprint is ON and the app was left for longer than the chosen time
-  if (!ls('fp', '')) return false;
+  if (!ls('fp', '') && !ls('face', '')) return false;
   const m = Number(ls('fplock', '1')), last = Number(ls('lastActive', '0'));
   return m >= 0 && last > 0 && Date.now() - last > Math.max(m * 60000, 5000);
 }
@@ -3893,11 +4022,28 @@ async function fpEnable(){
 }
 function fpOff(){ try { localStorage.removeItem('fp'); } catch(e){} loadAlerts(); }
 function fpLockSet(v){ ss('fplock', v); }
+async function faceEnable(){
+  const m = $('fcm'); if (m) m.textContent = '';
+  try{
+    const d = await Face.enroll();
+    const j = await (await fetch('/face/register', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'})).json();
+    if (!j.ok) throw new Error(j.error || 'failed');
+    ss('face', JSON.stringify(d.map(x => x.map(v => Math.round(v * 1e4) / 1e4)))); ss('fb', j.blob);
+    ss('fplock', ls('fplock', '1')); ss('lastActive', String(Date.now())); loadAlerts();
+  } catch(e){ const mm = $('fcm'); if (mm) mm.textContent = 'Could not turn on: ' + ((e && e.message) || e); }
+}
+function faceOff(){ try { localStorage.removeItem('face'); localStorage.removeItem('fb'); } catch(e){} loadAlerts(); }
 function fpHtml(){
-  if (!window.PublicKeyCredential) return '';
-  if (!ls('fp', '')) return '<br>Fingerprint lock: <button class="btn" onclick="fpEnable()">Turn on for this phone</button> <span id="fpm" class="mu"></span>';
-  return '<br>Fingerprint lock <span class="up">ON</span> <button class="btn" style="margin-left:6px" onclick="fpOff()">Turn off</button><br>Lock after I leave the app for: <select id="fpl" onchange="fpLockSet(this.value)">'
+  const fp = ls('fp', ''), fc = ls('face', ''); let h = '';
+  if (window.PublicKeyCredential) h += fp
+    ? '<br>Fingerprint lock <span class="up">ON</span> <button class="btn" style="margin-left:6px" onclick="fpOff()">Turn off</button>'
+    : '<br>Fingerprint lock: <button class="btn" onclick="fpEnable()">Turn on for this phone</button> <span id="fpm" class="mu"></span>';
+  h += fc
+    ? '<br>Face lock <span class="up">ON</span> <button class="btn" style="margin-left:6px" onclick="faceOff()">Turn off</button> <button class="btn" onclick="faceEnable()">Scan again</button> <span id="fcm" class="mu"></span>'
+    : '<br>Face lock (camera): <button class="btn" onclick="faceEnable()">Turn on for this phone</button> <span id="fcm" class="mu"></span><br><span class="mu">Convenience lock only: a photo or video of you may fool it. Face data stays on this phone.</span>';
+  if (fp || fc) h += '<br>Lock after I leave the app for: <select id="fpl" onchange="fpLockSet(this.value)">'
     + FPL.map(x => '<option value="' + x[0] + '"' + (ls('fplock', '1') === x[0] ? ' selected' : '') + '>' + x[1] + '</option>').join('') + '</select>';
+  return h;
 }
 if (fpMustLock()) location.href = '/logout';
 
@@ -4853,12 +4999,12 @@ class Handler(BaseHTTPRequestHandler):
             self._json(400, {"ok": False, "error": "bad request"})
             return
         rp, origin = self._rp_origin()
-        if path == "/fp/register":
+        if path in ("/fp/register", "/face/register"):
             if not self._authed():
                 self._json(401, {"ok": False, "error": "login required"})
                 return
             try:
-                self._json(200, {"ok": True, "blob": fp_register(body, rp, origin)})
+                self._json(200, {"ok": True, "blob": face_register() if path == "/face/register" else fp_register(body, rp, origin)})
             except Exception as e:
                 self._json(400, {"ok": False, "error": str(e)[:80]})
             return
@@ -4873,7 +5019,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json(429, {"ok": False, "error": "Too many wrong tries. Try again after 15 minutes."})
             return
         try:
-            err = fp_check_login(body, rp, origin)
+            err = face_check(body) if path == "/face/login" else fp_check_login(body, rp, origin)
         except Exception:
             err = "bad answer"
         if not err:
@@ -4884,11 +5030,11 @@ class Handler(BaseHTTPRequestHandler):
         time.sleep(1)                                                  # every failure (also a forged / outdated blob) slows down and counts
         with auth_lock:
             auth_fail.setdefault(ip, [0, now])[0] += 1
-        self._json(401, {"ok": False, "revoked": err == "revoked", "error": ("Fingerprint is no longer valid. Log in with the password and turn it on again." if err == "revoked" else err)})
+        self._json(401, {"ok": False, "revoked": err == "revoked", "error": (("Face" if path == "/face/login" else "Fingerprint") + " lock is no longer valid. Log in with the password and turn it on again." if err == "revoked" else err)})
 
     def do_POST(self):
         u = urlparse(self.path)
-        if u.path in ("/fp/register", "/fp/login") and APP_PASSWORD:
+        if u.path in ("/fp/register", "/fp/login", "/face/register", "/face/login") and APP_PASSWORD:
             self._fp_post(u.path)
             return
         if u.path != "/login" or not APP_PASSWORD:
@@ -4989,6 +5135,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, "application/manifest+json", json.dumps(m).encode("utf-8"))
         elif u.path == "/sw.js":
             self._send(200, "application/javascript; charset=utf-8", SW_JS.encode("utf-8"))
+        elif u.path == "/face.js":
+            self._send(200, "application/javascript; charset=utf-8", FACE_JS.encode("utf-8"))
         elif u.path == "/.well-known/assetlinks.json":
             # Android app (TWA) <-> website link: removes the address bar inside the APK. Set TWA_PACKAGE and TWA_SHA256 in Render.
             pk, fp = os.environ.get("TWA_PACKAGE", "").strip(), [x.strip() for x in os.environ.get("TWA_SHA256", "").split(",") if x.strip()]

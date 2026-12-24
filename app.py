@@ -2951,6 +2951,16 @@ h3{margin:0 0 10px;font-size:14px;font-weight:500;color:var(--st)}
     <div class="how"><p><b>How it works:</b> all times are IST. <span class="tg hi">HIGH</span> = big mover (RBI or Fed decision, US inflation / jobs data, monthly expiry), <span class="tg neu">MED</span> = smaller. <b>Expiry</b> days are worked out from the weekly expiry weekday and moved earlier when that day is a holiday. Holidays, RBI and Fed dates are fixed lists inside the app (please compare with the NSE / RBI sites, they are updated once a year). US data comes from the free ForexFactory weekly calendar. HIGH events also come to your phone 1 hour before (turn off with <b>EVENT_ALERTS=0</b> on Render). Not advice: near big events premiums and spreads jump, so many sellers trade smaller or wait.</p></div>
     </div>
   </div></section>
+  <section class="view" id="v_ic"><div class="pad">
+    <h3>Iron Condor backtest - NIFTY 50</h3>
+    <div id="icform" class="jbox"></div>
+    <div id="icbox" style="margin-top:6px"><span class="mu">Set the numbers and press Run backtest.</span></div>
+    <div class="how">
+      <p><b>What it tests:</b> every week it SELLS a call and a put (the % distances you set) and BUYS a call / put <b>width</b> points further out as the hedge, holds for the days you set, then closes. Defaults = the plan: sell 26000 CE (+2.1%), sell 24800 PE (-2.6%), buy 400 pts further out, exit at 65% profit, or when a short leg doubles, or after 6 trading days.</p>
+      <p><b>Important:</b> there is no free history of real option prices, so premiums are <b>modelled</b> (Black-Scholes, India VIX as the volatility). Real premiums differ (skew, spreads). Exits are checked on <b>daily closes</b> only, so a stop that hit in the middle of a day is missed and real results are usually worse. Weeks with a holiday on the entry day enter on the next day. Treat it as a guide to how the plan behaves, not as a promise.</p>
+      <p>Cost per trade = slippage and charges in points for all 4 legs together. P&amp;L in pts x lot size 65 = Rs for 1 lot.</p>
+    </div>
+  </div></section>
   <section class="view" id="v_dd"><div class="pad">
     <h3>Drawdown - NIFTY 50</h3>
     <div class="scrollx" id="dwin"></div>
@@ -3009,6 +3019,7 @@ h3{margin:0 0 10px;font-size:14px;font-weight:500;color:var(--st)}
   <button id="n_jrnl" onclick="setView('jrnl')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h11a2 2 0 012 2v14H8a2 2 0 01-2-2z"/><path d="M6 18a2 2 0 012-2h11"/></svg>Journal</button>
   <button id="n_dd" onclick="setView('dd')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5l6 7 4-3 8 10"/><path d="M21 13v6h-6"/></svg>Drawdown</button>
   <button id="n_hm" onclick="setView('hm')"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="7" height="7" rx="1"/><rect x="13.5" y="3.5" width="7" height="7" rx="1"/><rect x="3.5" y="13.5" width="7" height="7" rx="1"/><rect x="13.5" y="13.5" width="7" height="7" rx="1"/></svg>Heatmap</button>
+  <button id="n_ic" onclick="setView('ic')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 18h5l3-12 3 12h5"/><path d="M3 21h18"/></svg>Condor</button>
   <button id="n_news" onclick="setView('news')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h12v14H7a2 2 0 01-2-2z"/><path d="M17 9h2.5v8a2 2 0 01-2 2"/><path d="M8 9h6M8 13h6"/></svg>News<i id="ndot"></i></button>
 </div>
 </div>
@@ -3087,7 +3098,7 @@ function setView(v){
   if (v !== 'chart' && document.body.classList.contains('cfs')) chartFull(false);
   if (wide() && v === 'watch') v = 'chart';
   view = v; if (v !== 'set') ss('view', v);                       // settings is a side screen: reopening the app returns to the last tab
-  ['watch','chart','sigs','fib','plan15','plan','opt','jrnl','dd','hm','news','set'].forEach(x => {
+  ['watch','chart','sigs','fib','plan15','plan','opt','jrnl','dd','hm','ic','news','set'].forEach(x => {
     $('v_' + x).classList.toggle('on', x === v);
     if ($('n_' + x)) $('n_' + x).classList.toggle('on', x === v);
   });
@@ -3095,6 +3106,7 @@ function setView(v){
   if (v === 'chart') setTimeout(fixRange, 80);
   if (v === 'jrnl') loadJournal();
   if (v === 'dd') loadDD();
+  if (v === 'ic') icInit();
   if (v === 'hm'){ drawHMTabs(); loadHM(); }
   if (v === 'opt'){ showOptMode(); loadOptView(); }
   if (v === 'fib') loadFib();
@@ -3960,7 +3972,7 @@ function applyLast(L, ws){
   $('st').innerHTML = 'Supertrend: <b class="' + (L.st === 'GREEN' ? 'up' : 'dn') + '">' + L.st + '</b>';
   $('ema').textContent = 'EMA20: ' + L.ema.toFixed(2);
   $('mkt').innerHTML = 'Market <b class="' + (L.market === 'OPEN' ? 'up' : '') + '">' + L.market + '</b>';
-  $('upd').textContent = '| updated ' + L.time + (L.lag != null ? ' | price is ' + L.lag + ' s old at Yahoo' + (L.rt != null ? ' (reply ' + L.rt + ' ms)' : '') : ' (Yahoo data, may be delayed)') + (dispErr ? ' | display problem: ' + dispErr : '') + ' | build fl1';
+  $('upd').textContent = '| updated ' + L.time + (L.lag != null ? ' | price is ' + L.lag + ' s old at Yahoo' + (L.rt != null ? ' (reply ' + L.rt + ' ms)' : '') : ' (Yahoo data, may be delayed)') + (dispErr ? ' | display problem: ' + dispErr : '') + ' | build ic1';
   document.title = nm(ws) + ' ' + fmt(L.price);
 }
 async function tickLive(){
@@ -3994,6 +4006,52 @@ function hardRefresh(){
   tick(); loadSigs(true); loadPlan(true); loadBias(true); loadQuotes();
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden){ tick(); tickLive(); loadSigs(); loadPlan(); loadQuotes(); } });
+
+/* ---------- Iron Condor backtest ---------- */
+const ICF = [['years','Years of data',[0.5,1,2,3,5,8],3],['ewd','Enter on',[['0','Mon'],['1','Tue'],['2','Wed'],['3','Thu'],['4','Fri']],'3'],
+  ['dte','Days to expiry at entry',null,12],['hold','Exit after (trading days)',null,6],['cd','Sell CALL % above',null,2.1],['pd','Sell PUT % below',null,2.6],
+  ['w','Hedge width (pts)',null,400],['pt','Book profit at % of credit (0 = off)',null,65],['sl','Stop: short leg x entry price (0 = off)',null,2],['cost','Cost per trade (pts)',null,6]];
+let icp = {}; try { icp = JSON.parse(ls('icp', '{}')) || {}; } catch(e){}
+function icInit(){
+  if (!$('icform').dataset.ok){
+    $('icform').dataset.ok = '1';
+    $('icform').innerHTML = '<div class="jgrid">' + ICF.map(f => '<label class="mu" style="font-size:11px;display:block">' + f[1] + '<br>'
+      + (f[2] ? '<select id="ic_' + f[0] + '" style="width:100%">' + f[2].map(o => { const v = Array.isArray(o) ? o[0] : String(o), t = Array.isArray(o) ? o[1] : String(o) + (f[0] === 'years' ? ' y' : '');
+          return '<option value="' + v + '"' + (String(icp[f[0]] != null ? icp[f[0]] : f[3]) === v ? ' selected' : '') + '>' + t + '</option>'; }).join('') + '</select>'
+        : '<input id="ic_' + f[0] + '" type="number" step="any" style="width:100%" value="' + (icp[f[0]] != null ? icp[f[0]] : f[3]) + '">') + '</label>').join('') + '</div>'
+      + '<button class="btn" style="margin-top:8px" onclick="icRun()">Run backtest</button> <button class="btn" onclick="icReset()">Reset</button>';
+  }
+}
+function icReset(){ icp = {}; ss('icp', '{}'); $('icform').dataset.ok = ''; icInit(); }
+function icEquity(eq){
+  const W = 320, H = 120, ys = eq.map(p => p[1]), lo = Math.min(0, ...ys), hi = Math.max(0, ...ys), sp = (hi - lo) || 1;
+  const X = i => (eq.length < 2 ? 0 : i / (eq.length - 1) * W), Y = v => 6 + (hi - v) / sp * (H - 12);
+  return '<svg viewBox="0 0 ' + W + ' ' + H + '" style="width:100%;height:auto"><line x1="0" x2="' + W + '" y1="' + Y(0) + '" y2="' + Y(0) + '" stroke="#999" stroke-dasharray="3 3"/>'
+    + '<polyline fill="none" stroke="#387ed1" stroke-width="1.6" points="' + eq.map((p, i) => X(i).toFixed(1) + ',' + Y(p[1]).toFixed(1)).join(' ') + '"/></svg>'
+    + '<div class="mu" style="display:flex;justify-content:space-between;font-size:11px"><span>' + eq[0][0] + '</span><span>' + eq[eq.length - 1][0] + '</span></div>';
+}
+async function icRun(){
+  const box = $('icbox'); const q = [];
+  ICF.forEach(f => { const v = $('ic_' + f[0]).value; icp[f[0]] = v; q.push(f[0] + '=' + encodeURIComponent(v)); });
+  ss('icp', JSON.stringify(icp)); box.innerHTML = '<span class="mu">running... (first time it downloads 8 years of daily data)</span>';
+  try{
+    const j = await (await fetch('/condor?' + q.join('&'))).json();
+    if (j.error){ box.innerHTML = '<span class="dn">' + j.error + '</span>'; return; }
+    const s = j.stats, rs = v => (v < 0 ? '-' : '') + 'Rs ' + Math.abs(v).toLocaleString('en-IN'), cl = v => v >= 0 ? 'up' : 'dn';
+    let h = '<div class="jbox"><span class="mu">' + s.from + ' to ' + s.to + ' | ' + s.n + ' trades' + (s.iv_known ? '' : ' | VIX data missing: flat 14% used') + '</span>'
+      + '<div class="jgrid">'
+      + jcell('Total', '<b class="' + cl(s.total) + '">' + sgn(s.total) + ' pts</b><br><span class="mu">' + rs(s.rs) + ' (1 lot)</span>')
+      + jcell('Win rate', s.win + '%<br><span class="mu">profit factor ' + (s.pf == null ? '-' : s.pf) + '</span>')
+      + jcell('Max drawdown', '<span class="dn">' + s.mdd + ' pts</span><br><span class="mu">' + rs(-s.mdd_rs) + (s.mdd_pct ? '<br>' + s.mdd_pct + '% of capital' : '') + '</span>')
+      + jcell('Avg win / loss', '<span class="up">' + s.avg_win + '</span> / <span class="dn">' + s.avg_loss + '</span><br><span class="mu">best ' + s.best + ' | worst ' + s.worst + '</span>')
+      + jcell('Avg credit', s.avg_credit + ' pts<br><span class="mu">max loss ~ width - credit</span>')
+      + jcell('Exits', Object.keys(s.why).map(k => k + ' ' + s.why[k]).join('<br>')) + '</div>'
+      + icEquity(j.equity) + '</div>'
+      + '<div class="jbox" style="overflow-x:auto"><b>Last ' + j.trades.length + ' trades</b><table style="width:100%;font-size:11px;border-collapse:collapse;margin-top:4px"><tr class="mu" style="text-align:left"><th>In</th><th>Out</th><th>Spot</th><th>Short CE/PE</th><th>Credit</th><th>P&amp;L</th><th>Exit</th></tr>'
+      + j.trades.map(t => '<tr><td>' + t.d0.slice(2) + '</td><td>' + t.d1.slice(5) + '</td><td>' + t.s0 + '&rarr;' + t.s1 + '</td><td>' + t.kc + '/' + t.kp + '</td><td>' + t.cr + '</td><td class="' + cl(t.pnl) + '">' + sgn(t.pnl) + '</td><td>' + t.why + '</td></tr>').join('') + '</table></div>';
+    box.innerHTML = h;
+  } catch(e){ box.innerHTML = '<span class="dn">failed: ' + ((e && e.message) || e) + '</span>'; }
+}
 
 /* ---------- fingerprint lock (needs the password login ON) ---------- */
 const FPL = [['0', 'as soon as I leave'], ['1', '1 minute'], ['5', '5 minutes'], ['15', '15 minutes'], ['-1', 'never']];
@@ -4524,6 +4582,132 @@ HM_GROUPS = {
         "AUBANK", "AXISBANK", "BANKBARODA", "CANBK", "FEDERALBNK", "HDFCBANK", "ICICIBANK", "IDFCFIRSTB", "INDUSINDBK", "KOTAKBANK", "PNB", "SBIN"]),
 }
 hm_cache = {}
+
+
+# ---------------- Iron Condor backtest (modelled prices: Black-Scholes with India VIX as the IV) ----------------
+ic_cache = {"t": 0, "px": None, "vx": None}
+
+
+def _yahoo_daily(sym):
+    last = None
+    for host in ("query1", "query2"):
+        try:
+            r = http.get(f"https://{host}.finance.yahoo.com/v8/finance/chart/{urlquote(sym, safe='')}",
+                         params={"interval": "1d", "range": "10y"}, headers=HEADERS, timeout=12)
+            r.raise_for_status()
+            res = r.json()["chart"]["result"][0]
+            cl = res["indicators"]["quote"][0]["close"]
+            return [(dt.datetime.fromtimestamp(t + SHIFT, dt.timezone.utc).date(), c) for t, c in zip(res["timestamp"], cl) if c]
+        except Exception as e:
+            last = e
+    raise RuntimeError("Yahoo daily data not available: %s" % last)
+
+
+def ic_data():
+    if ic_cache["px"] and time.time() - ic_cache["t"] < 3600:
+        return ic_cache["px"], ic_cache["vx"]
+    px = _yahoo_daily("^NSEI")
+    try:
+        vx = {d: c / 100.0 for d, c in _yahoo_daily("^INDIAVIX")}
+    except Exception:
+        vx = {}
+    ic_cache.update(t=time.time(), px=px, vx=vx)
+    return px, vx
+
+
+def ic_run(px, vx, P):
+    """Weekly iron condor on daily closes. P: years, ewd (0=Mon), hold (trading days), dte (calendar days at entry), cd / pd (% distance of the
+    short call / put), w (hedge width pts), pt (% of credit to book, 0=off), sl (exit when a short leg premium is this many times its entry, 0=off), cost (pts)."""
+    if not px:
+        return {"error": "no data"}
+    start = px[-1][0] - dt.timedelta(days=int(P["years"] * 365.25))
+    px = [x for x in px if x[0] >= start]
+    n = len(px)
+    iv_of, last_iv = [], FALLBACK_IV
+    for d, _ in px:
+        last_iv = vx.get(d, last_iv)
+        iv_of.append(last_iv)
+    trades, i, last_week = [], 0, None
+    while i < n - 1:
+        d0, s0 = px[i]
+        wk = d0.isocalendar()[:2]
+        if d0.weekday() < P["ewd"] or wk == last_week:
+            i += 1
+            continue
+        last_week = wk
+        iv0 = iv_of[i]
+        kc = round(s0 * (1 + P["cd"] / 100) / STRIKE_STEP) * STRIKE_STEP
+        kp = round(s0 * (1 - P["pd"] / 100) / STRIKE_STEP) * STRIKE_STEP
+        kcl, kpl = kc + P["w"], kp - P["w"]
+        T0 = P["dte"] / 365.0
+        sc0, sp0 = bs_price(s0, kc, T0, iv0, True), bs_price(s0, kp, T0, iv0, False)
+        credit = sc0 + sp0 - bs_price(s0, kcl, T0, iv0, True) - bs_price(s0, kpl, T0, iv0, False)
+        if credit <= 0.5:
+            i += 1
+            continue
+        exit_i, why, val, sx = None, "", 0.0, 0.0
+        j = i
+        while j < n - 1:
+            j += 1
+            dj, sj = px[j]
+            el = (dj - d0).days
+            T = max(P["dte"] - el, 0) / 365.0
+            ivj = iv_of[j]
+            c_s, p_s = bs_price(sj, kc, T, ivj, True), bs_price(sj, kp, T, ivj, False)
+            val = c_s + p_s - bs_price(sj, kcl, T, ivj, True) - bs_price(sj, kpl, T, ivj, False)
+            sx = sj
+            if P["sl"] > 0 and (c_s >= P["sl"] * max(sc0, 1) or p_s >= P["sl"] * max(sp0, 1)):
+                why = "stop"
+            elif P["pt"] > 0 and val <= credit * (1 - P["pt"] / 100.0):
+                why = "profit"
+            elif el >= P["dte"]:
+                why = "expiry"
+            elif j - i >= P["hold"]:
+                why = "time"
+            if why:
+                exit_i = j
+                break
+        if exit_i is None:
+            break                                                     # still open at the end of the data: not counted
+        pnl = credit - val - P["cost"]
+        trades.append({"d0": d0.isoformat(), "d1": px[exit_i][0].isoformat(), "s0": round(s0), "s1": round(sx), "kc": kc, "kp": kp,
+                       "cr": round(credit, 1), "pnl": round(pnl, 1), "why": why, "iv": round(iv0 * 100, 1)})
+        i = exit_i
+    if not trades:
+        return {"error": "no trades for these settings"}
+    cum, peak, mdd, eq = 0.0, 0.0, 0.0, []
+    for t in trades:
+        cum += t["pnl"]; peak = max(peak, cum); mdd = max(mdd, peak - cum)
+        eq.append([t["d1"], round(cum, 1)])
+    wins, loss = [t["pnl"] for t in trades if t["pnl"] > 0], [t["pnl"] for t in trades if t["pnl"] <= 0]
+    why = {}
+    for t in trades:
+        why[t["why"]] = why.get(t["why"], 0) + 1
+    st = {"n": len(trades), "win": round(100.0 * len(wins) / len(trades), 1), "total": round(cum, 1), "rs": round(cum * LOT), "avg_credit": round(sum(t["cr"] for t in trades) / len(trades), 1),
+          "avg_win": round(sum(wins) / len(wins), 1) if wins else 0, "avg_loss": round(sum(loss) / len(loss), 1) if loss else 0,
+          "worst": round(min(t["pnl"] for t in trades), 1), "best": round(max(t["pnl"] for t in trades), 1), "mdd": round(mdd, 1), "mdd_rs": round(mdd * LOT),
+          "mdd_pct": round(100.0 * mdd * LOT / CAPITAL, 1) if CAPITAL else 0,
+          "pf": round(sum(wins) / -sum(loss), 2) if loss and sum(loss) < 0 else None, "why": why, "iv_known": bool(vx),
+          "from": trades[0]["d0"], "to": trades[-1]["d1"]}
+    return {"stats": st, "equity": eq, "trades": trades[-40:][::-1]}
+
+
+def ic_view(q):
+    def num(k, d, lo, hi):
+        try:
+            return max(lo, min(float(q.get(k, [d])[0]), hi))
+        except ValueError:
+            return d
+    P = {"years": num("years", 3, 0.5, 10), "ewd": int(num("ewd", 3, 0, 4)), "hold": int(num("hold", 6, 1, 30)), "dte": int(num("dte", 12, 2, 45)),
+         "cd": num("cd", 2.1, 0.3, 10), "pd": num("pd", 2.6, 0.3, 10), "w": int(num("w", 400, 50, 2000)), "pt": num("pt", 65, 0, 95),
+         "sl": num("sl", 2, 0, 10), "cost": num("cost", 6, 0, 100)}
+    try:
+        px, vx = ic_data()
+        out = ic_run(px, vx, P)
+    except Exception as e:
+        out = {"error": str(e)[:160]}
+    out["params"] = P
+    return out
 
 
 def heatmap(group):
@@ -5209,6 +5393,8 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception as e:
                     out.append(f"\n=== includePrePost={pp}: error {e}")
             self._send(200, "text/plain; charset=utf-8", "\n".join(out).encode("utf-8"))
+        elif u.path == "/condor":
+            self._send(200, "application/json", json.dumps(ic_view(parse_qs(u.query))).encode("utf-8"))
         elif u.path == "/drawdown":
             q = parse_qs(u.query)
             try:

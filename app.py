@@ -2944,8 +2944,21 @@ h3{margin:0 0 10px;font-size:14px;font-weight:500;color:var(--st)}
     <div id="nlist"></div>
     <div class="how"><p><b>How it works:</b> headlines come from Google News (free, checked every 2-3 minutes) for the market and for the stock on your chart. <span class="tg hi">HIGH</span> = a keyword like RBI, Fed, inflation, war, results, SEBI is in the headline. <span class="tg bull">UP</span> / <span class="tg bear">DOWN</span> = positive / negative words. These are simple keyword tags, not a prediction. Tap a headline to read it. New HIGH market headlines also come to your phone through the same alert channel as the signals (turn off with <b>NEWS_ALERTS=0</b> on Render).</p></div>
     </div>
+    <div id="rbox" style="display:none">
+    <h3>Stock results calendar</h3>
+    <div class="scrollx" id="rfilt" style="padding-left:0"></div>
+    <div id="rstat" class="mu" style="font-size:12px;margin:2px 0 4px"></div>
+    <div id="rlist"></div>
+    <div class="how"><p><b>How it works:</b> dates of the board meetings where a company will approve its quarterly / yearly <b>results</b>, from the NSE event calendar (next 60 days). A date can change; the company announces the exact time later. Big result days (Nifty 50 stocks) can move the index.</p></div>
+    </div>
+    <div id="hbox" style="display:none">
+    <h3>Holiday calendar</h3>
+    <div id="hstat" class="mu" style="font-size:12px;margin:2px 0 4px"></div>
+    <div id="hlist"></div>
+    <div class="how"><p><b>How it works:</b> days (Monday to Friday) when the NSE stock market is closed, from the NSE holiday list. Weekends are always closed. Check the NSE site before a big trade near a holiday; special sessions (like Muhurat trading) are announced separately.</p></div>
+    </div>
     <div id="ebox" style="display:none">
-    <h3>Market events</h3>
+    <h3>Economic calendar</h3>
     <div class="scrollx" id="efilt" style="padding-left:0"></div>
     <div id="estat" class="mu" style="font-size:12px;margin:2px 0 4px"></div>
     <div id="elist"></div>
@@ -3118,7 +3131,7 @@ function setView(v){
   if (v === 'hm'){ drawHMTabs(); loadHM(); }
   if (v === 'opt'){ showOptMode(); loadOptView(); }
   if (v === 'fib') loadFib();
-  if (v === 'news'){ ss('nseen', String(Math.floor(Date.now() / 1000))); $('ndot').style.display = 'none'; loadNews(); if (nview === 'ev') loadEvents(); }
+  if (v === 'news'){ ss('nseen', String(Math.floor(Date.now() / 1000))); $('ndot').style.display = 'none'; loadNews(); loadNView(); }
   if (v === 'set'){ $('pname').value = profName(); drawProfile(); loadAlerts(); }
 }
 
@@ -3658,17 +3671,20 @@ async function loadPlan1(ptf, elid, f){
 /* ---------- market events monitor ---------- */
 const EFILT = [['all','All'], ['hi','High impact'], ['in','India'], ['us','US']];
 let efilt = ls('efilt', 'all'); if (!EFILT.some(x => x[0] === efilt)) efilt = 'all';
-let nview = ls('nview', 'news'); if (nview !== 'news' && nview !== 'ev') nview = 'news';
+let nview = ls('nview', 'news'); if (['news', 'ev', 'res', 'hol'].indexOf(nview) < 0) nview = 'news';
+const NBOX = {news: 'nbox', ev: 'ebox', res: 'rbox', hol: 'hbox'};
+function showNBox(){ Object.keys(NBOX).forEach(k => { $(NBOX[k]).style.display = nview === k ? '' : 'none'; }); }
 let lastEv = null;
 function drawNSeg(){
   const box = $('nseg'); box.innerHTML = '';
-  [['news', 'News'], ['ev', 'Market events']].forEach(x => {
+  [['news', 'News'], ['ev', 'Economic'], ['res', 'Results'], ['hol', 'Holidays']].forEach(x => {
     const b = document.createElement('button'); b.className = 'btn' + (nview === x[0] ? ' on' : ''); b.textContent = x[1];
-    b.onclick = () => { nview = x[0]; ss('nview', nview); drawNSeg(); $('nbox').style.display = nview === 'news' ? '' : 'none'; $('ebox').style.display = nview === 'ev' ? '' : 'none'; if (nview === 'ev') loadEvents(); };
+    b.onclick = () => { nview = x[0]; ss('nview', nview); drawNSeg(); loadNView(); };
     box.appendChild(b);
   });
-  $('nbox').style.display = nview === 'news' ? '' : 'none'; $('ebox').style.display = nview === 'ev' ? '' : 'none';
+  showNBox();
 }
+function loadNView(){ showNBox(); if (nview === 'ev') loadEvents(); if (nview === 'res') loadResults(); if (nview === 'hol') loadHolidays(); }
 function drawEFilt(){
   const box = $('efilt'); box.innerHTML = '';
   EFILT.forEach(f => {
@@ -3689,7 +3705,7 @@ function drawEvents(){
   const j = lastEv; if (!j) return;
   const arr = j.items.filter(x => efilt === 'all' || (efilt === 'hi' && x.impact === 'high') || (efilt === 'in' && x.region === 'India') || (efilt === 'us' && x.region === 'US'));
   const box = $('elist'); box.innerHTML = '';
-  if (!arr.length) box.textContent = 'No events in the next 3 weeks for this filter.';
+  if (!arr.length) box.textContent = 'No events in the next 30 days for this filter.';
   const tmr = new Date(Date.parse(j.today + 'T00:00:00Z') + 86400000).toISOString().slice(0, 10);
   let day = '';
   arr.forEach(x => {
@@ -3702,7 +3718,7 @@ function drawEvents(){
     const d = document.createElement('div'); d.className = 'nw ev' + (x.ts < Date.now() / 1000 ? ' past' : '');
     const tg = (cls, t) => { const s = document.createElement('span'); s.className = 'tg ' + cls; s.textContent = t; d.appendChild(s); };
     tg(x.impact === 'high' ? 'hi' : 'neu', x.impact === 'high' ? 'HIGH' : 'MED');
-    tg('neu', x.region === 'US' ? 'US' : 'INDIA');
+    tg('neu', String(x.region).toUpperCase());
     if (x.kind === 'expiry') tg('neu', 'EXPIRY');
     const b = document.createElement('b'); b.textContent = (x.allday ? '' : x.hhmm + '  ') + x.title; d.appendChild(b);
     const extra = [x.note, x.forecast ? 'Forecast ' + x.forecast : '', x.previous ? 'Previous ' + x.previous : ''].filter(Boolean).join(' | ');
@@ -3717,6 +3733,57 @@ async function loadEvents(){
     const r = await fetch('/events?_=' + Date.now());
     lastEv = await r.json(); drawEFilt(); drawEvents();
   } catch(e){}
+}
+
+/* ---------- stock results calendar + holiday calendar ---------- */
+let lastRes = null, lastHol = null, rfilt = ls('rfilt', 'all'); if (['all', 'n50', 'stock'].indexOf(rfilt) < 0) rfilt = 'all';
+function dayHead(day, today, dow){
+  const tmr = new Date(Date.parse(today + 'T00:00:00Z') + 86400000).toISOString().slice(0, 10);
+  return (day === today ? 'Today' : day === tmr ? 'Tomorrow' : dow) + (day === today || day === tmr ? ' - ' + dow : '');
+}
+function daysTo(day, today){ return Math.round((Date.parse(day + 'T00:00:00Z') - Date.parse(today + 'T00:00:00Z')) / 86400000); }
+function drawRFilt(){
+  const box = $('rfilt'); box.innerHTML = '';
+  [['all', 'All'], ['n50', 'Nifty 50'], ['stock', nm(sym)]].forEach(f => {
+    const b = document.createElement('button'); b.className = 'btn' + (f[0] === rfilt ? ' on' : ''); b.textContent = f[1];
+    b.onclick = () => { rfilt = f[0]; ss('rfilt', rfilt); drawRFilt(); drawResults(); };
+    box.appendChild(b);
+  });
+}
+function drawResults(){
+  const j = lastRes; if (!j) return;
+  const me = sym.replace('.NS', '').toUpperCase();
+  const arr = j.items.filter(x => rfilt === 'all' || (rfilt === 'n50' && x.n50) || (rfilt === 'stock' && x.sym === me));
+  const box = $('rlist'); box.innerHTML = '';
+  if (!arr.length) box.textContent = j.ok ? 'No result dates for this filter.' : 'Result dates are not available right now.';
+  let day = '';
+  arr.forEach(x => {
+    if (x.day !== day){ day = x.day; const h = document.createElement('div'); h.className = 'evday'; h.textContent = dayHead(day, j.today, x.dow); box.appendChild(h); }
+    const d = document.createElement('div'); d.className = 'nw ev' + (x.day < j.today ? ' past' : '');
+    const b = document.createElement('b'); b.textContent = x.sym + (x.n50 ? '  (Nifty 50)' : ''); d.appendChild(b);
+    const m = document.createElement('small'); m.textContent = x.name + (x.what ? ' | ' + x.what : ''); d.appendChild(document.createElement('br')); d.appendChild(m); box.appendChild(d);
+  });
+  $('rstat').textContent = j.ok ? arr.length + ' companies with a results board meeting (next 60 days) | source: NSE' : 'NSE result dates not reachable' + (j.err ? ' (' + j.err + ')' : '');
+}
+async function loadResults(){
+  try{ lastRes = await (await fetch('/results?_=' + Date.now())).json(); drawRFilt(); drawResults(); } catch(e){ $('rstat').textContent = 'could not load'; }
+}
+function drawHolidays(){
+  const j = lastHol; if (!j) return;
+  const box = $('hlist'); box.innerHTML = '';
+  const up = j.items.filter(x => x.day >= j.today);
+  if (!j.items.length) box.textContent = 'No holiday list available.';
+  j.items.forEach(x => {
+    const n = daysTo(x.day, j.today);
+    const d = document.createElement('div'); d.className = 'nw ev' + (n < 0 ? ' past' : '');
+    const b = document.createElement('b'); b.textContent = x.dow; d.appendChild(b);
+    const m = document.createElement('small'); m.textContent = x.name + ' | ' + (n < 0 ? Math.abs(n) + ' d ago' : n === 0 ? 'today' : n === 1 ? 'tomorrow' : 'in ' + n + ' d'); d.appendChild(document.createElement('br')); d.appendChild(m);
+    box.appendChild(d);
+  });
+  $('hstat').textContent = up.length + ' trading holidays ahead | stock market closed (Mon-Fri) | source: ' + j.src + (j.ok ? '' : ' - NSE not reachable, may be incomplete');
+}
+async function loadHolidays(){
+  try{ lastHol = await (await fetch('/holidays?_=' + Date.now())).json(); drawHolidays(); } catch(e){ $('hstat').textContent = 'could not load'; }
 }
 
 /* ---------- news monitor ---------- */
@@ -3984,7 +4051,7 @@ function applyLast(L, ws){
   $('st').innerHTML = 'Supertrend: <b class="' + (L.st === 'GREEN' ? 'up' : 'dn') + '">' + L.st + '</b>';
   $('ema').textContent = 'EMA20: ' + L.ema.toFixed(2);
   $('mkt').innerHTML = 'Market <b class="' + (L.market === 'OPEN' ? 'up' : '') + '">' + L.market + '</b>';
-  $('upd').textContent = '| updated ' + L.time + (L.lag != null ? ' | price is ' + L.lag + ' s old at Yahoo' + (L.rt != null ? ' (reply ' + L.rt + ' ms)' : '') : ' (Yahoo data, may be delayed)') + (dispErr ? ' | display problem: ' + dispErr : '') + ' | build ft1';
+  $('upd').textContent = '| updated ' + L.time + (L.lag != null ? ' | price is ' + L.lag + ' s old at Yahoo' + (L.rt != null ? ' (reply ' + L.rt + ' ms)' : '') : ' (Yahoo data, may be delayed)') + (dispErr ? ' | display problem: ' + dispErr : '') + ' | build cal1';
   document.title = nm(ws) + ' ' + fmt(L.price);
 }
 async function tickLive(){
@@ -5075,7 +5142,7 @@ def news_view(sym):
 EVENT_ALERTS = os.environ.get("EVENT_ALERTS", "1") != "0"
 EVENT_FEEDS = ("https://nfs.faireconomy.media/ff_calendar_thisweek.json", "https://nfs.faireconomy.media/ff_calendar_nextweek.json")
 EVENT_FEED_EVERY = 1800                  # seconds between feed downloads (the feed itself is updated rarely)
-EVENT_DAYS = 21                          # how far ahead the list looks
+EVENT_DAYS = 30                          # how far ahead the list looks
 NSE_HOLIDAYS = {                         # weekday market holidays 2026 (NSE list) - please compare with the NSE site
     "2026-01-15": "Municipal Election (Maharashtra)", "2026-01-26": "Republic Day", "2026-03-03": "Holi",
     "2026-03-26": "Shri Ram Navami", "2026-03-31": "Shri Mahavir Jayanti", "2026-04-03": "Good Friday",
@@ -5146,7 +5213,7 @@ def ev_parse_feed(arr):
         try:
             ctry = str(x.get("country", "")).upper()
             imp = str(x.get("impact", "")).lower()
-            if ctry not in ("USD", "INR") or imp not in ("high", "medium"):
+            if ctry not in ("USD", "INR", "CNY") or imp not in ("high", "medium"):
                 continue
             title = str(x["title"])
             if ctry == "USD" and re.search(r"federal funds rate|fomc statement|fomc press", title, re.I):
@@ -5154,7 +5221,7 @@ def ev_parse_feed(arr):
             t = dt.datetime.fromisoformat(str(x["date"]).replace("Z", "+00:00"))
             if t.tzinfo is None:
                 t = t.replace(tzinfo=dt.timezone.utc)
-            out.append(ev_item(t.timestamp(), title, "US" if ctry == "USD" else "India", "high" if imp == "high" else "med", "data",
+            out.append(ev_item(t.timestamp(), title, {"USD": "US", "CNY": "China"}.get(ctry, "India"), "high" if imp == "high" else "med", "data",
                                forecast=str(x.get("forecast") or ""), previous=str(x.get("previous") or "")))
         except Exception:
             continue
@@ -5200,6 +5267,84 @@ def ev_all(now=None):
         d = ev_date(x["ts"])
         out.append(dict(x, day=d.strftime("%Y-%m-%d"), dow=d.strftime("%a %d %b"), hhmm=d.strftime("%H:%M")))
     return out
+
+
+# ---------------- Stock results calendar + holiday calendar (NSE, free) ----------------
+cal_state = {"res": dict(t=0.0, items=[], ok=False, err=""), "hol": dict(t=0.0, items=[], ok=False, err="", src="")}
+cal_lock = threading.Lock()
+
+
+def _nse_date(x):
+    for f in ("%d-%b-%Y", "%d-%m-%Y", "%Y-%m-%d", "%d %b %Y", "%d-%b-%y"):
+        try:
+            return dt.datetime.strptime(str(x).strip(), f).date()
+        except Exception:
+            pass
+    return None
+
+
+def results_parse(arr, today):
+    out, seen = [], set()
+    for x in arr or []:
+        if not isinstance(x, dict):
+            continue
+        what = " ".join(str(x.get(k) or "") for k in ("purpose", "bm_purpose", "bm_desc", "desc", "description"))
+        if not re.search(r"result", what, re.I):
+            continue
+        d = _nse_date(x.get("date") or x.get("bm_date") or x.get("meetingDate") or x.get("boardMeetingDate") or "")
+        sym = str(x.get("symbol") or "").strip().upper()
+        if not d or not sym or d < today - dt.timedelta(days=1) or d > today + dt.timedelta(days=60) or (sym, d) in seen:
+            continue
+        seen.add((sym, d))
+        name = str(x.get("company") or x.get("sm_name") or x.get("comp") or x.get("companyName") or sym).strip()
+        out.append(dict(sym=sym, name=name, day=d.isoformat(), dow=d.strftime("%a %d %b"), what=re.sub(r"\s+", " ", what).strip()[:110]))
+    return sorted(out, key=lambda r: (r["day"], r["sym"]))
+
+
+def results_view():
+    today = ev_date(time.time()).date()
+    with cal_lock:
+        st = cal_state["res"]
+        if time.time() - st["t"] > (3600 if st["ok"] else 300):
+            items, err = [], ""
+            try:
+                items = results_parse(nse_get("/api/event-calendar"), today)
+            except Exception as e:
+                err = _hide(str(e))[:90]
+            if not items:
+                try:
+                    j = nse_get("/api/corporates-board-meetings", {"index": "equities", "from_date": today.strftime("%d-%m-%Y"),
+                                                                  "to_date": (today + dt.timedelta(days=45)).strftime("%d-%m-%Y")})
+                    items = results_parse(j if isinstance(j, list) else (j.get("data") or []), today)
+                except Exception as e:
+                    err = err or _hide(str(e))[:90]
+            st.update(t=time.time(), items=items, ok=bool(items), err="" if items else (err or "NSE sent no result dates"))
+        n50 = set(HM_GROUPS["nifty50"][3])
+        rows = [dict(r, n50=r["sym"] in n50) for r in st["items"]]
+        return dict(items=rows, today=today.isoformat(), ok=st["ok"], err=st["err"])
+
+
+def holiday_view():
+    today = ev_date(time.time()).date()
+    with cal_lock:
+        st = cal_state["hol"]
+        if time.time() - st["t"] > (43200 if st["ok"] else 600):
+            items, err = [], ""
+            try:
+                j = nse_get("/api/holiday-master", {"type": "trading"})
+                for x in (j.get("CM") or []):
+                    d = _nse_date(x.get("tradingDate"))
+                    if d:
+                        items.append(dict(day=d.isoformat(), dow=d.strftime("%a %d %b %Y"), name=re.sub(r"\s+", " ", str(x.get("description") or "Holiday")).strip()))
+            except Exception as e:
+                err = _hide(str(e))[:90]
+            if items:
+                st.update(t=time.time(), items=sorted(items, key=lambda r: r["day"]), ok=True, err="", src="NSE")
+            else:
+                fb = [dict(day=k, dow=dt.date.fromisoformat(k).strftime("%a %d %b %Y"), name=v) for k, v in sorted(NSE_HOLIDAYS.items())]
+                st.update(t=time.time(), items=fb, ok=False, err=err or "NSE holiday list not reachable", src="built-in 2026 list")
+        rows = [r for r in st["items"] if r["day"] >= (today - dt.timedelta(days=3)).isoformat()]
+        return dict(items=rows, today=today.isoformat(), ok=st["ok"], err=st["err"], src=st["src"])
 
 
 def events_view():
@@ -5538,6 +5683,10 @@ class Handler(BaseHTTPRequestHandler):
                             self._send(200, "application/json", json.dumps({"error": str(e)}).encode("utf-8"))
                             return
             self._send(200, "application/json", c["json"].encode("utf-8"))
+        elif u.path == "/results":
+            self._send(200, "application/json", json.dumps(results_view()).encode("utf-8"))
+        elif u.path == "/holidays":
+            self._send(200, "application/json", json.dumps(holiday_view()).encode("utf-8"))
         elif u.path == "/events":
             self._send(200, "application/json", json.dumps(events_view()).encode("utf-8"))
         elif u.path == "/news":

@@ -2873,7 +2873,7 @@ h3{margin:0 0 10px;font-size:14px;font-weight:500;color:var(--st)}
     <div id="rsbox"></div>
     <div id="osbox" class="mu" style="font-size:12.5px;padding:2px 14px 0"></div>
     <div id="chart"></div>
-    <div id="foot"><span id="sum"></span> <span id="upd"></span></div>
+    <div id="foot"><button class="bhide" id="fhide" onclick="toggleFoot()">Hide</button><span id="fbody"><span id="sum"></span> <span id="upd"></span></span></div>
   </section>
   <section class="view" id="v_sigs"><div class="pad">
     <h3>Signals on every time frame</h3>
@@ -3367,6 +3367,10 @@ function drawOS(j){
   (j.sup || []).forEach((w, i) => add(w.strike, '#2e7d32', w.strong ? 2 : 1, 0, 'OC S' + (i + 1) + ' ' + fmtL(w.oi)));
   if (j.pain) add(j.pain, '#8e24aa', 1, 2, 'Max pain');
 }
+let footOpen = ls('foot', '1') !== '0';
+function drawFoot(){ $('fbody').style.display = footOpen ? '' : 'none'; $('fhide').textContent = footOpen ? 'Hide' : 'Show info'; }
+function toggleFoot(){ footOpen = !footOpen; ss('foot', footOpen ? '1' : '0'); drawFoot(); }
+drawFoot();
 function toggleOSInfo(){ osOpen = !osOpen; ss('osopen', osOpen ? '1' : '0'); drawOS(lastOS); }
 function toggleOS(){ showOS = !showOS; ss('os', showOS ? '1' : '0'); osKey = ''; if (showOS && !lastOS) loadOS(); drawOS(lastOS); }
 async function loadOS(){
@@ -3980,7 +3984,7 @@ function applyLast(L, ws){
   $('st').innerHTML = 'Supertrend: <b class="' + (L.st === 'GREEN' ? 'up' : 'dn') + '">' + L.st + '</b>';
   $('ema').textContent = 'EMA20: ' + L.ema.toFixed(2);
   $('mkt').innerHTML = 'Market <b class="' + (L.market === 'OPEN' ? 'up' : '') + '">' + L.market + '</b>';
-  $('upd').textContent = '| updated ' + L.time + (L.lag != null ? ' | price is ' + L.lag + ' s old at Yahoo' + (L.rt != null ? ' (reply ' + L.rt + ' ms)' : '') : ' (Yahoo data, may be delayed)') + (dispErr ? ' | display problem: ' + dispErr : '') + ' | build bt2';
+  $('upd').textContent = '| updated ' + L.time + (L.lag != null ? ' | price is ' + L.lag + ' s old at Yahoo' + (L.rt != null ? ' (reply ' + L.rt + ' ms)' : '') : ' (Yahoo data, may be delayed)') + (dispErr ? ' | display problem: ' + dispErr : '') + ' | build ft1';
   document.title = nm(ws) + ' ' + fmt(L.price);
 }
 async function tickLive(){

@@ -2963,7 +2963,7 @@ h3{margin:0 0 10px;font-size:14px;font-weight:500;color:var(--st)}
     </div>
     <div class="how" id="ichow_p" style="display:none">
       <p><b>Plan backtest:</b> it replays the signals of the Plan tab on the past: <b>Plan 15m</b> = CHoCH signals, <b>Plan 1h</b> = Supertrend flip + EMA20. Optional filter: 1H and 4H trend must agree (like the Plan tab). A SELL signal = sell a CE and buy a far CE; a BUY signal = sell a PE and buy a far PE (premiums about Rs 200 sold / Rs 35 hedge, same as the Plan tab). The trade closes on the opposite signal, the index stop (1.5 x ATR), the end of the day, or earlier when the sold premium rises by the stop % (default 30%).</p>
-      <p><b>History is limited by the free data:</b> 15m = last 60 days only (few trades), 1h = about 2 years. Use the 1h plan for a longer test.</p>
+      <p><b>Years of data</b> can only go as far back as the free data allows: <b>15m = last 60 days</b> (about 2 months, so few trades, even if you pick 1 or 2 years), <b>1h = about 2 years</b>. Use Plan 1h for a longer test.</p>
     </div>
     <div class="how">
       <p><b>Important:</b> there is no free history of real option prices, so premiums are <b>modelled</b> (Black-Scholes, India VIX as the volatility, today's expiry weekday). Real premiums differ (skew, spreads). Stops are checked on candle highs / lows (plan) or daily closes (condor), so real results are usually worse. P&amp;L in pts x lot size 65 = Rs for 1 lot. Treat it as a guide, not a promise.</p>
@@ -3980,7 +3980,7 @@ function applyLast(L, ws){
   $('st').innerHTML = 'Supertrend: <b class="' + (L.st === 'GREEN' ? 'up' : 'dn') + '">' + L.st + '</b>';
   $('ema').textContent = 'EMA20: ' + L.ema.toFixed(2);
   $('mkt').innerHTML = 'Market <b class="' + (L.market === 'OPEN' ? 'up' : '') + '">' + L.market + '</b>';
-  $('upd').textContent = '| updated ' + L.time + (L.lag != null ? ' | price is ' + L.lag + ' s old at Yahoo' + (L.rt != null ? ' (reply ' + L.rt + ' ms)' : '') : ' (Yahoo data, may be delayed)') + (dispErr ? ' | display problem: ' + dispErr : '') + ' | build bt1';
+  $('upd').textContent = '| updated ' + L.time + (L.lag != null ? ' | price is ' + L.lag + ' s old at Yahoo' + (L.rt != null ? ' (reply ' + L.rt + ' ms)' : '') : ' (Yahoo data, may be delayed)') + (dispErr ? ' | display problem: ' + dispErr : '') + ' | build bt2';
   document.title = nm(ws) + ' ' + fmt(L.price);
 }
 async function tickLive(){
@@ -4019,7 +4019,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden){ tic
 const ICF = [['years','Years of data',[0.5,1,2,3,5,8],3],['ewd','Enter on',[['0','Mon'],['1','Tue'],['2','Wed'],['3','Thu'],['4','Fri']],'3'],
   ['dte','Days to expiry at entry',null,12],['hold','Exit after (trading days)',null,6],['cd','Sell CALL % above',null,2.1],['pd','Sell PUT % below',null,2.6],
   ['w','Hedge width (pts)',null,400],['pt','Book profit at % of credit (0 = off)',null,65],['sl','Stop: short leg x entry price (0 = off)',null,2],['cost','Cost per trade (pts)',null,6]];
-const PLF = [['gate','1H + 4H trend filter (like the Plan tab)',[['1','On'],['0','Off']],'1'],['days','Last N days only (0 = all data)',null,0],
+const PLF = [['gate','1H + 4H trend filter (like the Plan tab)',[['1','On'],['0','Off']],'1'],['years','Years of data',[['0','All available'],['0.25','3 months'],['0.5','6 months'],['1','1 year'],['2','2 years']],'0'],
   ['sprem','Premium of the option you SELL (Rs)',null,200],['hprem','Premium of the hedge you BUY (Rs)',null,35],['slp','Premium stop-loss (% above sell premium)',null,30],['cost','Cost per trade (pts)',null,6]];
 const ICM = [['condor','Condor (weekly)'],['15m','Plan 15m'],['1h','Plan 1h']];
 let icp = {}; try { icp = JSON.parse(ls('icp', '{}')) || {}; } catch(e){}
@@ -4882,7 +4882,7 @@ def plan_bt_view(q):
             return d
     tf = "15m" if q.get("tf", ["1h"])[0] == "15m" else "1h"
     P = {"gate": q.get("gate", ["1"])[0] != "0", "sprem": num("sprem", SELL_PREMIUM, 20, 2000), "hprem": num("hprem", HEDGE_PREMIUM, 2, 500),
-         "slp": num("slp", PREMIUM_SL_PCT, 5, 300), "cost": num("cost", 6, 0, 100), "days": int(num("days", 0, 0, 800)), "w": 0}
+         "slp": num("slp", PREMIUM_SL_PCT, 5, 300), "cost": num("cost", 6, 0, 100), "days": int(num("years", 0, 0, 5) * 365) or int(num("days", 0, 0, 800)), "w": 0}
     try:
         h1 = _long_df("1h", "730d")
         df = h1 if tf == "1h" else _long_df("15m", "60d")

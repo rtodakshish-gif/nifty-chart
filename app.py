@@ -2971,7 +2971,7 @@ h3{margin:0 0 10px;font-size:14px;font-weight:500;color:var(--st)}
     <div id="icform" class="jbox" style="margin-top:6px"></div>
     <div id="icbox" style="margin-top:6px"><span class="mu">Set the numbers and press Run backtest.</span></div>
     <div class="how" id="ichow_c">
-      <p><b>Condor (weekly):</b> every week it SELLS a call and a put (the % distances you set) and BUYS a call / put <b>width</b> points further out as the hedge, holds for the days you set, then closes. Defaults = the plan: sell 26000 CE (+2.1%), sell 24800 PE (-2.6%), buy 400 pts further out, exit at 65% profit, or when a short leg doubles, or after 6 trading days.</p>
+      <p><b>Condor (weekly):</b> every week it SELLS a call and a put (the % distances you set) and BUYS a call / put <b>width</b> points further out as the hedge, holds for the days you set, then closes. Defaults = the plan: sell 26000 CE (+2.1%), sell 24800 PE (-2.6%), buy 400 pts further out, exit at 65% profit, or when a short leg doubles, otherwise on <b>expiry day</b> (set "Exit after N days" above 0 to leave earlier).</p>
       <p><b>Weeks with a holiday</b> on the entry day enter on the next day. Cost per trade = slippage and charges in points for all 4 legs together.</p>
     </div>
     <div class="how" id="ichow_p" style="display:none">
@@ -4051,7 +4051,7 @@ function applyLast(L, ws){
   $('st').innerHTML = 'Supertrend: <b class="' + (L.st === 'GREEN' ? 'up' : 'dn') + '">' + L.st + '</b>';
   $('ema').textContent = 'EMA20: ' + L.ema.toFixed(2);
   $('mkt').innerHTML = 'Market <b class="' + (L.market === 'OPEN' ? 'up' : '') + '">' + L.market + '</b>';
-  $('upd').textContent = '| updated ' + L.time + (L.lag != null ? ' | price is ' + L.lag + ' s old at Yahoo' + (L.rt != null ? ' (reply ' + L.rt + ' ms)' : '') : ' (Yahoo data, may be delayed)') + (dispErr ? ' | display problem: ' + dispErr : '') + ' | build cal1';
+  $('upd').textContent = '| updated ' + L.time + (L.lag != null ? ' | price is ' + L.lag + ' s old at Yahoo' + (L.rt != null ? ' (reply ' + L.rt + ' ms)' : '') : ' (Yahoo data, may be delayed)') + (dispErr ? ' | display problem: ' + dispErr : '') + ' | build ex1';
   document.title = nm(ws) + ' ' + fmt(L.price);
 }
 async function tickLive(){
@@ -4088,12 +4088,12 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden){ tic
 
 /* ---------- Backtest: Iron Condor (weekly) + Plan 15m + Plan 1h ---------- */
 const ICF = [['years','Years of data',[0.5,1,2,3,5,8],3],['ewd','Enter on',[['0','Mon'],['1','Tue'],['2','Wed'],['3','Thu'],['4','Fri']],'3'],
-  ['dte','Days to expiry at entry',null,12],['hold','Exit after (trading days)',null,6],['cd','Sell CALL % above',null,2.1],['pd','Sell PUT % below',null,2.6],
+  ['dte','Days to expiry at entry',null,12],['hold','Exit after N trading days (0 = hold till expiry day)',null,0],['cd','Sell CALL % above',null,2.1],['pd','Sell PUT % below',null,2.6],
   ['w','Hedge width (pts)',null,400],['pt','Book profit at % of credit (0 = off)',null,65],['sl','Stop: short leg x entry price (0 = off)',null,2],['cost','Cost per trade (pts)',null,6]];
 const PLF = [['gate','1H + 4H trend filter (like the Plan tab)',[['1','On'],['0','Off']],'1'],['years','Years of data',[['0','All available'],['0.25','3 months'],['0.5','6 months'],['1','1 year'],['2','2 years']],'0'],
   ['sprem','Premium of the option you SELL (Rs)',null,200],['hprem','Premium of the hedge you BUY (Rs)',null,35],['slp','Premium stop-loss (% above sell premium)',null,30],['cost','Cost per trade (pts)',null,6]];
 const ICM = [['condor','Condor (weekly)'],['15m','Plan 15m'],['1h','Plan 1h']];
-let icp = {}; try { icp = JSON.parse(ls('icp', '{}')) || {}; } catch(e){}
+let icp = {}; try { icp = JSON.parse(ls('icp2', '{}')) || {}; } catch(e){}
 let icmode = ls('icmode', 'condor'); if (!ICM.some(x => x[0] === icmode)) icmode = 'condor';
 function icFields(){ return icmode === 'condor' ? ICF : PLF; }
 function icInit(){
@@ -4108,7 +4108,7 @@ function icInit(){
   $('ichead').textContent = icmode === 'condor' ? 'Iron Condor backtest - NIFTY 50' : 'Plan ' + icmode + ' backtest - NIFTY 50';
 }
 function icSetMode(m){ icmode = m; ss('icmode', m); $('icbox').innerHTML = '<span class="mu">Set the numbers and press Run backtest.</span>'; icInit(); }
-function icReset(){ delete icp[icmode]; ss('icp', JSON.stringify(icp)); icInit(); }
+function icReset(){ delete icp[icmode]; ss('icp2', JSON.stringify(icp)); icInit(); }
 function icEquity(eq){
   const W = 320, H = 120, ys = eq.map(p => p[1]), lo = Math.min(0, ...ys), hi = Math.max(0, ...ys), sp = (hi - lo) || 1;
   const X = i => (eq.length < 2 ? 0 : i / (eq.length - 1) * W), Y = v => 6 + (hi - v) / sp * (H - 12);
@@ -4119,7 +4119,7 @@ function icEquity(eq){
 async function icRun(){
   const box = $('icbox'), q = [], sv = {};
   icFields().forEach(f => { const v = $('ic_' + f[0]).value; sv[f[0]] = v; q.push(f[0] + '=' + encodeURIComponent(v)); });
-  icp[icmode] = sv; ss('icp', JSON.stringify(icp));
+  icp[icmode] = sv; ss('icp2', JSON.stringify(icp));
   const plan = icmode !== 'condor';
   box.innerHTML = '<span class="mu">running... (first time it downloads the history, can take 20-30 seconds)</span>';
   try{
@@ -4765,9 +4765,9 @@ def ic_run(px, vx, P):
                 why = "stop"
             elif P["pt"] > 0 and val <= credit * (1 - P["pt"] / 100.0):
                 why = "profit"
-            elif el >= P["dte"]:
-                why = "expiry"
-            elif j - i >= P["hold"]:
+            elif el >= P["dte"] or (j + 1 < n and (px[j + 1][0] - d0).days > P["dte"]):
+                why = "expiry"                                          # expiry day (or the last trading day before it)
+            elif P["hold"] > 0 and j - i >= P["hold"]:
                 why = "time"
             if why:
                 exit_i = j
@@ -4807,7 +4807,7 @@ def ic_view(q):
             return max(lo, min(float(q.get(k, [d])[0]), hi))
         except ValueError:
             return d
-    P = {"years": num("years", 3, 0.5, 10), "ewd": int(num("ewd", 3, 0, 4)), "hold": int(num("hold", 6, 1, 30)), "dte": int(num("dte", 12, 2, 45)),
+    P = {"years": num("years", 3, 0.5, 10), "ewd": int(num("ewd", 3, 0, 4)), "hold": int(num("hold", 0, 0, 30)), "dte": int(num("dte", 12, 2, 45)),
          "cd": num("cd", 2.1, 0.3, 10), "pd": num("pd", 2.6, 0.3, 10), "w": int(num("w", 400, 50, 2000)), "pt": num("pt", 65, 0, 95),
          "sl": num("sl", 2, 0, 10), "cost": num("cost", 6, 0, 100)}
     try:

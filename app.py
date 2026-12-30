@@ -2874,7 +2874,7 @@ h3{margin:0 0 10px;font-size:14px;font-weight:500;color:var(--st)}
     <div id="rsbox"></div>
     <div id="osbox" class="mu" style="font-size:12.5px;padding:2px 14px 0"></div>
     <div id="chart"></div>
-    <div id="fpbox" style="display:none"><div id="fpstat" class="mu" style="font-size:12px;padding:4px 12px"></div><div id="fpscroll"></div>
+    <div id="fpbox" style="display:none"><div style="padding:4px 12px 0"><button class="btn on" id="fpback" onclick="toggleFP()">&larr; Back to normal chart</button></div><div id="fpstat" class="mu" style="font-size:12px;padding:4px 12px"></div><div id="fpscroll"></div>
       <div class="how" style="margin:6px 12px"><p><b>Footprint (modelled):</b> each column is one candle; each row is a price level showing <b>sell x buy</b> volume. <span class="up">Green</span> / <span class="dn">red</span> bold = one side is 3x the other (imbalance), gold box = busiest price (POC), underline = close. <b>Delta</b> = buy - sell. <b>Important:</b> free data has no tick or bid/ask data, so this is an <b>estimate</b>: each 1-minute bar's volume is spread over its range and split by where it closed. For Nifty / Bank Nifty the ETF volume (NIFTYBEES / BANKBEES) shows when volume came. Real footprint needs a broker's tick feed. Works on 1m to 1h.</p></div></div>
     <div id="foot"><button class="bhide" id="fhide" onclick="toggleFoot()">Hide</button><span id="fbody"><span id="sum"></span> <span id="upd"></span></span></div>
   </section>
@@ -4103,7 +4103,7 @@ function applyLast(L, ws){
   $('st').innerHTML = 'Supertrend: <b class="' + (L.st === 'GREEN' ? 'up' : 'dn') + '">' + L.st + '</b>';
   $('ema').textContent = 'EMA20: ' + L.ema.toFixed(2);
   $('mkt').innerHTML = 'Market <b class="' + (L.market === 'OPEN' ? 'up' : '') + '">' + L.market + '</b>';
-  $('upd').textContent = '| updated ' + L.time + (L.lag != null ? ' | price is ' + L.lag + ' s old at Yahoo' + (L.rt != null ? ' (reply ' + L.rt + ' ms)' : '') : ' (Yahoo data, may be delayed)') + (dispErr ? ' | display problem: ' + dispErr : '') + ' | build fp1';
+  $('upd').textContent = '| updated ' + L.time + (L.lag != null ? ' | price is ' + L.lag + ' s old at Yahoo' + (L.rt != null ? ' (reply ' + L.rt + ' ms)' : '') : ' (Yahoo data, may be delayed)') + (dispErr ? ' | display problem: ' + dispErr : '') + ' | build fp2';
   document.title = nm(ws) + ' ' + fmt(L.price);
 }
 async function tickLive(){

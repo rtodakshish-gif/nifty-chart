@@ -2703,6 +2703,7 @@ html,body{margin:0;height:100%;background:var(--bg);color:var(--tx);font-family:
 .nw{padding:10px 0;border-bottom:1px solid var(--bd);font-size:13px;line-height:1.45}
 .nw a{color:var(--st);text-decoration:none;font-weight:400}
 .nw small{color:var(--mu)}
+.fpt{border-collapse:collapse;font-size:10px;white-space:nowrap}.fpt th,.fpt td{padding:2px 5px;text-align:center;border:1px solid var(--bd)}.fpt td i{color:var(--mu);font-style:normal;margin:0 2px}.fpt th.fpp{position:sticky;left:0;background:var(--bg);z-index:2;font-weight:500}.fpt td.ib{color:#2e9e5b;font-weight:700}.fpt td.is{color:#d9534f;font-weight:700}.fpt td.fpoc{outline:2px solid #e0a800;outline-offset:-2px}.fpt td.fpc{text-decoration:underline}#fpscroll{overflow:auto;max-height:62vh;padding:0 6px}
 .evday{padding:10px 0 2px;font-size:12px;color:var(--mu);text-transform:uppercase;letter-spacing:.4px;border-bottom:1px solid var(--bd)}
 .nw.ev b{font-weight:500}
 .nw.past{opacity:.55}
@@ -2854,7 +2855,7 @@ h3{margin:0 0 10px;font-size:14px;font-weight:500;color:var(--st)}
   <section class="view" id="v_chart">
     <div id="ch"><span id="nm">NIFTY 50</span><b id="price">loading...</b><span id="chg"></span><span id="mkt"></span></div>
     <div class="scrollx" id="tfs"></div>
-    <div class="scrollx" id="chips"><button class="btn" id="b_ref" onclick="hardRefresh()">&#8635; Refresh</button><button class="btn" id="b_str" onclick="toggleStruct()">Structure</button><button class="btn" id="b_sr" onclick="toggleSR()">Support/Resistance</button><button class="btn" id="b_fib" onclick="fibToggleChart()">Fib Retracement</button><button class="btn" id="b_os" onclick="toggleOS()">Option Chain S&amp;R</button><button class="btn" id="b_pl" onclick="togglePlanner()">Planner</button></div>
+    <div class="scrollx" id="chips"><button class="btn" id="b_ref" onclick="hardRefresh()">&#8635; Refresh</button><button class="btn" id="b_str" onclick="toggleStruct()">Structure</button><button class="btn" id="b_sr" onclick="toggleSR()">Support/Resistance</button><button class="btn" id="b_fib" onclick="fibToggleChart()">Fib Retracement</button><button class="btn" id="b_os" onclick="toggleOS()">Option Chain S&amp;R</button><button class="btn" id="b_pl" onclick="togglePlanner()">Planner</button><button class="btn" id="b_fp" onclick="toggleFP()">Footprint</button></div>
     <div id="pl">
       <div class="plg">
         <div><label for="pl_e">Entry</label><input id="pl_e" inputmode="decimal" autocomplete="off"></div>
@@ -2873,6 +2874,8 @@ h3{margin:0 0 10px;font-size:14px;font-weight:500;color:var(--st)}
     <div id="rsbox"></div>
     <div id="osbox" class="mu" style="font-size:12.5px;padding:2px 14px 0"></div>
     <div id="chart"></div>
+    <div id="fpbox" style="display:none"><div id="fpstat" class="mu" style="font-size:12px;padding:4px 12px"></div><div id="fpscroll"></div>
+      <div class="how" style="margin:6px 12px"><p><b>Footprint (modelled):</b> each column is one candle; each row is a price level showing <b>sell x buy</b> volume. <span class="up">Green</span> / <span class="dn">red</span> bold = one side is 3x the other (imbalance), gold box = busiest price (POC), underline = close. <b>Delta</b> = buy - sell. <b>Important:</b> free data has no tick or bid/ask data, so this is an <b>estimate</b>: each 1-minute bar's volume is spread over its range and split by where it closed. For Nifty / Bank Nifty the ETF volume (NIFTYBEES / BANKBEES) shows when volume came. Real footprint needs a broker's tick feed. Works on 1m to 1h.</p></div></div>
     <div id="foot"><button class="bhide" id="fhide" onclick="toggleFoot()">Hide</button><span id="fbody"><span id="sum"></span> <span id="upd"></span></span></div>
   </section>
   <section class="view" id="v_sigs"><div class="pad">
@@ -3668,6 +3671,55 @@ async function loadPlan1(ptf, elid, f){
 }
 
 
+/* ---------- footprint (modelled) ---------- */
+let showFP = ls('fpv', '0') === '1', fpKey = '', fpBusy = false;
+function fmtV(v){ return v >= 1e5 ? (v / 1e5).toFixed(1) + 'L' : v >= 1e3 ? (v / 1e3).toFixed(1) + 'K' : String(Math.round(v)); }
+function syncFP(){
+  $('b_fp').className = 'btn' + (showFP ? ' on' : '');
+  $('fpbox').style.display = showFP ? 'block' : 'none'; $('chart').style.display = showFP ? 'none' : '';
+  if (showFP) loadFP(true); else { fpKey = ''; setTimeout(() => { window.dispatchEvent(new Event('resize')); fixRange(); }, 80); }
+}
+function toggleFP(){ showFP = !showFP; ss('fpv', showFP ? '1' : '0'); syncFP(); }
+async function loadFP(force){
+  if (!showFP || fpBusy) return;
+  const key = sym + '|' + tf; if (!force && key === fpKey) return;
+  fpBusy = true;
+  try{
+    const j = await (await fetch('/footprint?sym=' + encodeURIComponent(sym) + '&tf=' + tf + '&_=' + Date.now())).json();
+    if (key !== sym + '|' + tf) return;
+    fpKey = key; drawFP(j);
+  } catch(e){ $('fpstat').textContent = 'could not load footprint'; } finally { fpBusy = false; }
+}
+function drawFP(j){
+  const st = $('fpstat'), sc = $('fpscroll');
+  if (j.error){ st.textContent = j.error; sc.innerHTML = ''; return; }
+  const cs = j.candles; let mx = 1, prices = new Set();
+  cs.forEach(c => c.rows.forEach(r => { mx = Math.max(mx, r[1] + r[2]); prices.add(r[0]); }));
+  const pl = Array.from(prices).sort((a, b) => b - a);
+  const dec = j.step < 1 ? 1 : 0;
+  let h = '<table class="fpt"><tr><th class="fpp"></th>' + cs.map(c => '<th class="' + (c.c >= c.o ? 'up' : 'dn') + '">' + c.t + '</th>').join('') + '</tr>';
+  pl.forEach(p => {
+    h += '<tr><th class="fpp">' + p.toFixed(dec) + '</th>';
+    cs.forEach(c => {
+      const r = c.rows.find(x => x[0] === p);
+      if (!r){ h += '<td></td>'; return; }
+      const b = r[1], s = r[2], a = (0.06 + 0.5 * (b + s) / mx).toFixed(2), imb = b >= 3 * s && b > 0 ? 'ib' : s >= 3 * b && s > 0 ? 'is' : '';
+      const cl = Math.floor(c.c / j.step + 1e-9) * j.step === p ? ' fpc' : '';
+      h += '<td class="' + imb + (c.poc === p ? ' fpoc' : '') + cl + '" style="background:rgba(56,126,209,' + a + ')">' + fmtV(s) + '<i>x</i>' + fmtV(b) + '</td>';
+    });
+    h += '</tr>';
+  });
+  h += '<tr><th class="fpp">Delta</th>' + cs.map(c => '<td class="' + (c.delta >= 0 ? 'up' : 'dn') + '"><b>' + (c.delta >= 0 ? '+' : '-') + fmtV(Math.abs(c.delta)) + '</b></td>').join('') + '</tr>';
+  h += '<tr><th class="fpp">Vol</th>' + cs.map(c => '<td>' + fmtV(c.vol) + '</td>').join('') + '</tr></table>';
+  sc.innerHTML = h; sc.scrollLeft = sc.scrollWidth;
+  const cum = cs.reduce((a, c) => a + c.delta, 0);
+  st.textContent = nm(sym) + ' ' + j.tf + ' | row = ' + j.step + ' pts | ' + cs.length + ' candles | cumulative delta ' + (cum >= 0 ? '+' : '-') + fmtV(Math.abs(cum))
+    + (j.equal ? ' | no volume data: equal weights' : j.proxy ? ' | volume guide: ' + j.proxy : '') + (j.market === 'OPEN' ? '' : ' | market closed');
+}
+if (showFP) syncFP();
+setInterval(() => { if (showFP && view === 'chart') loadFP(false); }, 700);
+setInterval(() => { if (showFP && view === 'chart') loadFP(true); }, 20000);
+
 /* ---------- market events monitor ---------- */
 const EFILT = [['all','All'], ['hi','High impact'], ['in','India'], ['us','US']];
 let efilt = ls('efilt', 'all'); if (!EFILT.some(x => x[0] === efilt)) efilt = 'all';
@@ -4051,7 +4103,7 @@ function applyLast(L, ws){
   $('st').innerHTML = 'Supertrend: <b class="' + (L.st === 'GREEN' ? 'up' : 'dn') + '">' + L.st + '</b>';
   $('ema').textContent = 'EMA20: ' + L.ema.toFixed(2);
   $('mkt').innerHTML = 'Market <b class="' + (L.market === 'OPEN' ? 'up' : '') + '">' + L.market + '</b>';
-  $('upd').textContent = '| updated ' + L.time + (L.lag != null ? ' | price is ' + L.lag + ' s old at Yahoo' + (L.rt != null ? ' (reply ' + L.rt + ' ms)' : '') : ' (Yahoo data, may be delayed)') + (dispErr ? ' | display problem: ' + dispErr : '') + ' | build ex1';
+  $('upd').textContent = '| updated ' + L.time + (L.lag != null ? ' | price is ' + L.lag + ' s old at Yahoo' + (L.rt != null ? ' (reply ' + L.rt + ' ms)' : '') : ' (Yahoo data, may be delayed)') + (dispErr ? ' | display problem: ' + dispErr : '') + ' | build fp1';
   document.title = nm(ws) + ' ' + fmt(L.price);
 }
 async function tickLive(){
@@ -4966,6 +5018,99 @@ def plan_bt_view(q):
 
 
 
+# ---------------- Footprint chart (MODELLED: Yahoo has no tick / bid-ask data) ----------------
+# Each 1-minute bar's volume is spread over the price rows between its low and high; the share bought = (close - low) / (high - low).
+# Index volume does not exist, so the volume of the matching ETF (NIFTYBEES / BANKBEES) is used as a guide for WHEN volume came.
+FP_PROXY = {"^NSEI": "NIFTYBEES.NS", "^NSEBANK": "BANKBEES.NS"}
+FP_STEPS = (0.5, 1, 2, 5, 10, 20, 25, 50, 100)
+fp_cache = {}
+
+
+def _fp_1m(sym):
+    c = fp_cache.get(sym)
+    if c and time.time() - c[0] < 20:
+        return c[1]
+    last = None
+    for host in ("query1", "query2"):
+        try:
+            r = http.get(f"https://{host}.finance.yahoo.com/v8/finance/chart/{urlquote(sym, safe='')}",
+                         params={"interval": "1m", "range": "5d", "includePrePost": "false"}, headers=HEADERS, timeout=12)
+            r.raise_for_status()
+            res = r.json()["chart"]["result"][0]
+            q = res["indicators"]["quote"][0]
+            out = [(int(t), o, h, l, cl, v or 0) for t, o, h, l, cl, v in zip(res["timestamp"], q["open"], q["high"], q["low"], q["close"], q.get("volume") or [0] * len(res["timestamp"]))
+                   if None not in (o, h, l, cl)]
+            fp_cache[sym] = (time.time(), out)
+            return out
+        except Exception as e:
+            last = e
+    raise RuntimeError("Yahoo 1-minute data not available: %s" % _hide(str(last))[:80])
+
+
+def fp_build(bars, vols, sec, n, equal):
+    cand = {}
+    for t, o, h, l, c, v in bars:
+        ist = t + SHIFT
+        sod = ist % 86400
+        if sod < 33300 or sod >= 55800:                                  # keep 09:15 - 15:30
+            continue
+        key = (ist // 86400, (sod - 33300) // sec)
+        w = 1.0 if equal else float(vols.get(t, v) or 0)
+        cand.setdefault(key, []).append((o, h, l, c, w))
+    keys = sorted(cand)[-n:]
+    if not keys:
+        return {"error": "no 1-minute data yet"}
+    rng = [max(x[1] for x in cand[k]) - min(x[2] for x in cand[k]) for k in keys]
+    avg = sum(rng) / len(rng)
+    step = next((s for s in FP_STEPS if avg / s <= 12), FP_STEPS[-1])
+    out = []
+    for k in keys:
+        rows = {}
+        for o, h, l, c, w in cand[k]:
+            a, b = int(math.floor(l / step + 1e-9)), int(math.floor(h / step + 1e-9))
+            share = (c - l) / (h - l) if h > l else 0.5
+            per = w / (b - a + 1)
+            for r in range(a, b + 1):
+                x = rows.setdefault(r, [0.0, 0.0])
+                x[0] += per * share
+                x[1] += per * (1 - share)
+        tot = {r: x[0] + x[1] for r, x in rows.items()}
+        poc = max(tot, key=tot.get)
+        bs = cand[k]
+        buy, sell = sum(x[0] for x in rows.values()), sum(x[1] for x in rows.values())
+        ist0 = k[0] * 86400 + 33300 + k[1] * sec
+        out.append(dict(t=dt.datetime.fromtimestamp(ist0, dt.timezone.utc).strftime("%d %H:%M"), o=round(bs[0][0], 2), h=round(max(x[1] for x in bs), 2),
+                        l=round(min(x[2] for x in bs), 2), c=round(bs[-1][3], 2), delta=round(buy - sell), vol=round(buy + sell), poc=round(poc * step, 2),
+                        rows=[[round(r * step, 2), round(x[0]), round(x[1])] for r, x in sorted(rows.items(), reverse=True)]))
+    return {"candles": out, "step": step}
+
+
+def fp_view(q):
+    sym = clean_sym(q.get("sym", [DEFAULT_SYM])[0])
+    tf = q.get("tf", ["15m"])[0]
+    if tf not in ("1m", "5m", "15m", "30m", "1h"):
+        return {"error": "Footprint works on 1m, 5m, 15m, 30m and 1h. Pick one of these time frames."}
+    try:
+        n = max(4, min(int(q.get("n", [14])[0]), 40))
+    except ValueError:
+        n = 14
+    try:
+        bars = _fp_1m(sym)
+        proxy, vols = "", {}
+        if sym in FP_PROXY:
+            proxy = FP_PROXY[sym]
+            try:
+                vols = {t: v for t, _, _, _, _, v in _fp_1m(proxy)}
+            except Exception:
+                proxy = ""
+        have = sum(vols.values()) > 0 if proxy else sum(b[5] for b in bars[-400:]) > 0
+        out = fp_build(bars, vols, TFS[tf][2], n, not have)
+    except Exception as e:
+        return {"error": str(e)[:160]}
+    out.update(sym=sym, tf=tf, proxy=proxy, equal=not have, market=market_status())
+    return out
+
+
 def heatmap(group):
     g = group if group in HM_GROUPS else "nifty50"
     status = market_status()
@@ -5687,6 +5832,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, "application/json", json.dumps(results_view()).encode("utf-8"))
         elif u.path == "/holidays":
             self._send(200, "application/json", json.dumps(holiday_view()).encode("utf-8"))
+        elif u.path == "/footprint":
+            self._send(200, "application/json", json.dumps(fp_view(parse_qs(u.query))).encode("utf-8"))
         elif u.path == "/events":
             self._send(200, "application/json", json.dumps(events_view()).encode("utf-8"))
         elif u.path == "/news":

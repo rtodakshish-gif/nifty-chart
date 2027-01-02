@@ -3079,6 +3079,7 @@ const chart = LightweightCharts.createChart(chartBox, {
   layout:{background:{color:T0.bg}, textColor:T0.tx},
   grid:{vertLines:{color:T0.grid}, horzLines:{color:T0.grid}},
   timeScale:{timeVisible:true, secondsVisible:false, borderColor:T0.bd}, rightPriceScale:{borderColor:T0.bd}});
+let lastMarkers = [];                                           // BUY / SELL signals of the chart (also drawn on top of the footprint)
 const FPNS = {on: false};                                       // footprint on: line series (Supertrend, EMA, levels) are not counted for the price-axis range, so the candles fill the chart
 { const _als = chart.addLineSeries.bind(chart); chart.addLineSeries = o => _als(Object.assign({autoscaleInfoProvider: orig => FPNS.on ? null : orig()}, o || {})); }
 const candles = chart.addCandlestickSeries({upColor:'#4caf50', downColor:'#df514c', borderVisible:false,
@@ -3746,7 +3747,7 @@ function fpPaint(force){
   const ts = chart.timeScale(), cs = lastFP.candles, step = lastFP.step, ref = cs[cs.length - 1].c;
   const bs = (ts.options && ts.options().barSpacing) || 8;
   const y0 = candles.priceToCoordinate(ref), y1 = candles.priceToCoordinate(ref + step), lr = ts.getVisibleLogicalRange();
-  const sig = [w, h, bs, y0, y1, lr ? lr.from.toFixed(2) + lr.to.toFixed(2) : '', cs.length, cs[cs.length - 1].c, cs[cs.length - 1].vol, dark].join('|');
+  const sig = [w, h, bs, y0, y1, lr ? lr.from.toFixed(2) + lr.to.toFixed(2) : '', cs.length, cs[cs.length - 1].c, cs[cs.length - 1].vol, dark, lastMarkers.length].join('|');
   if (!force && sig === fpSig) return;
   fpSig = sig;
   const dpr = window.devicePixelRatio || 1;
@@ -3791,6 +3792,17 @@ function fpPaint(force){
       ctx.font = 'bold ' + Math.max(8, Math.min(11, bs * 0.2)) + 'px sans-serif'; ctx.fillStyle = c.delta >= 0 ? '#1b9e55' : '#d9372f';
       ctx.fillText((c.delta >= 0 ? '+' : '-') + fmtV(Math.abs(c.delta)), x, yl + 12);
     }
+  });
+  const byT = new Map(); cs.forEach(c => byT.set(c.ts, c));
+  lastMarkers.forEach(m => {                                                   // BUY / SELL signals: green arrow under the candle, red arrow above it
+    if (m.text !== 'BUY' && m.text !== 'SELL') return;
+    const c = byT.get(m.time), x = ts.timeToCoordinate(m.time); if (!c || x == null || x < -40 || x > w) return;
+    const buy = m.text === 'BUY', yb = candles.priceToCoordinate(buy ? c.l : c.h); if (yb == null) return;
+    const col = buy ? '#00a844' : '#e0281f', y0_ = buy ? yb + (bs >= 14 ? 30 : 8) : yb - 8, dir = buy ? -1 : 1;
+    ctx.fillStyle = col; ctx.beginPath(); ctx.moveTo(x, y0_ + dir * 0); ctx.lineTo(x - 7, y0_ - dir * 11); ctx.lineTo(x + 7, y0_ - dir * 11); ctx.closePath(); ctx.fill();
+    ctx.font = 'bold 11px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    const tw2 = ctx.measureText(m.text).width + 10, ly = y0_ - dir * 22;
+    ctx.fillStyle = col; ctx.beginPath(); ctx.rect(x - tw2 / 2, ly - 8, tw2, 16); ctx.fill(); ctx.fillStyle = '#fff'; ctx.fillText(m.text, x, ly + 0.5);
   });
   ctx.restore();
 }
@@ -4181,7 +4193,7 @@ function applyLast(L, ws){
   $('st').innerHTML = 'Supertrend: <b class="' + (L.st === 'GREEN' ? 'up' : 'dn') + '">' + L.st + '</b>';
   $('ema').textContent = 'EMA20: ' + L.ema.toFixed(2);
   $('mkt').innerHTML = 'Market <b class="' + (L.market === 'OPEN' ? 'up' : '') + '">' + L.market + '</b>';
-  $('upd').textContent = '| updated ' + L.time + (L.lag != null ? ' | price is ' + L.lag + ' s old at Yahoo' + (L.rt != null ? ' (reply ' + L.rt + ' ms)' : '') : ' (Yahoo data, may be delayed)') + (dispErr ? ' | display problem: ' + dispErr : '') + ' | build fp4';
+  $('upd').textContent = '| updated ' + L.time + (L.lag != null ? ' | price is ' + L.lag + ' s old at Yahoo' + (L.rt != null ? ' (reply ' + L.rt + ' ms)' : '') : ' (Yahoo data, may be delayed)') + (dispErr ? ' | display problem: ' + dispErr : '') + ' | build fp5';
   document.title = nm(ws) + ' ' + fmt(L.price);
 }
 async function tickLive(){
@@ -4348,7 +4360,7 @@ function renderData(j, want, ws){
     push(candles, j.candles, base); push(stLine, stMerge(j.st_up, j.st_dn), base); push(ema, j.ema, base);
     lastT = Math.max(lastT, j.candles[j.candles.length - 1].time);
   }
-  candles.setMarkers(j.markers);
+  candles.setMarkers(j.markers); lastMarkers = j.markers || []; fpSig = '';
   drawStructure(j.structure);
   drawLiquidity(j.liquidity);
   drawSR(j.sr);

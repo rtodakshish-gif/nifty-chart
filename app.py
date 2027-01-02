@@ -2748,7 +2748,7 @@ body.cfs #v_watch{display:none!important}
 body.cfs #hd,body.cfs #nav,body.cfs #chips,body.cfs #pl,body.cfs #stat,body.cfs #bias,body.cfs #hunt,body.cfs #rsbox,body.cfs #osbox,body.cfs #foot{display:none!important}
 body.cfs #ch{padding:6px 12px 0}
 body.cfs #chart{min-height:0}
-#chart{flex:1;min-height:180px}
+#chart{flex:1;min-height:180px;position:relative}
 #foot{padding:4px 12px 6px;font-size:11px;color:var(--mu)}
 /* signals / plan */
 .pad{padding:12px;overflow-y:auto;flex:1}
@@ -2874,8 +2874,8 @@ h3{margin:0 0 10px;font-size:14px;font-weight:500;color:var(--st)}
     <div id="rsbox"></div>
     <div id="osbox" class="mu" style="font-size:12.5px;padding:2px 14px 0"></div>
     <div id="chart"></div>
-    <div id="fpbox" style="display:none"><div style="padding:4px 12px 0"><button class="btn on" id="fpback" onclick="toggleFP()">&larr; Back to normal chart</button></div><div id="fpstat" class="mu" style="font-size:12px;padding:4px 12px"></div><div id="fpscroll"></div>
-      <div class="how" style="margin:6px 12px"><p><b>Footprint (modelled):</b> each column is one candle; each row is a price level showing <b>sell x buy</b> volume. <span class="up">Green</span> / <span class="dn">red</span> bold = one side is 3x the other (imbalance), gold box = busiest price (POC), underline = close. <b>Delta</b> = buy - sell. <b>Important:</b> free data has no tick or bid/ask data, so this is an <b>estimate</b>: each 1-minute bar's volume is spread over its range and split by where it closed. For Nifty / Bank Nifty the ETF volume (NIFTYBEES / BANKBEES) shows when volume came. Real footprint needs a broker's tick feed. Works on 1m to 1h.</p></div></div>
+    <div id="fpbox" style="display:none"><div style="padding:4px 12px 0"><button class="btn on" id="fpback" onclick="toggleFP()">Footprint OFF</button> <button class="btn" id="fpmode" onclick="fpSwitch()">Table view</button></div><div id="fpstat" class="mu" style="font-size:11px;padding:2px 12px"></div><div id="fpscroll"></div>
+      <div class="how" id="fpsnote" style="margin:6px 12px"><p><b>Footprint (modelled):</b> each column is one candle; each row is a price level showing <b>sell x buy</b> volume. <span class="up">Green</span> / <span class="dn">red</span> bold = one side is 3x the other (imbalance), gold box = busiest price (POC), underline = close. <b>Delta</b> = buy - sell. <b>Important:</b> free data has no tick or bid/ask data, so this is an <b>estimate</b>: each 1-minute bar's volume is spread over its range and split by where it closed. For Nifty / Bank Nifty the ETF volume (NIFTYBEES / BANKBEES) shows when volume came. Real footprint needs a broker's tick feed. Works on 1m to 1h.</p></div></div>
     <div id="foot"><button class="bhide" id="fhide" onclick="toggleFoot()">Hide</button><span id="fbody"><span id="sum"></span> <span id="upd"></span></span></div>
   </section>
   <section class="view" id="v_sigs"><div class="pad">
@@ -3079,6 +3079,8 @@ const chart = LightweightCharts.createChart(chartBox, {
   layout:{background:{color:T0.bg}, textColor:T0.tx},
   grid:{vertLines:{color:T0.grid}, horzLines:{color:T0.grid}},
   timeScale:{timeVisible:true, secondsVisible:false, borderColor:T0.bd}, rightPriceScale:{borderColor:T0.bd}});
+const FPNS = {on: false};                                       // footprint on: line series (Supertrend, EMA, levels) are not counted for the price-axis range, so the candles fill the chart
+{ const _als = chart.addLineSeries.bind(chart); chart.addLineSeries = o => _als(Object.assign({autoscaleInfoProvider: orig => FPNS.on ? null : orig()}, o || {})); }
 const candles = chart.addCandlestickSeries({upColor:'#4caf50', downColor:'#df514c', borderVisible:false,
   wickUpColor:'#4caf50', wickDownColor:'#df514c'});
 const opt = (c, w) => ({color:c, lineWidth:w, priceLineVisible:false, lastValueVisible:false});
@@ -3671,36 +3673,54 @@ async function loadPlan1(ptf, elid, f){
 }
 
 
-/* ---------- footprint (modelled) ---------- */
-let showFP = ls('fpv', '0') === '1', fpKey = '', fpBusy = false;
+/* ---------- footprint (modelled), drawn ON the normal chart (or as a table) ---------- */
+let showFP = ls('fpv', '0') === '1', fpmode = ls('fpm', 'chart') === 'table' ? 'table' : 'chart', fpKey = '', fpBusy = false, lastFP = null, fpSig = '', fpCv = null, fpLoopOn = false;
+const CANDLE_NORMAL = {upColor: '#4caf50', downColor: '#df514c', wickUpColor: '#4caf50', wickDownColor: '#df514c'};
+const CANDLE_DIM = {upColor: 'rgba(76,175,80,0.22)', downColor: 'rgba(223,81,76,0.22)', wickUpColor: 'rgba(76,175,80,0.7)', wickDownColor: 'rgba(223,81,76,0.7)'};
 function fmtV(v){ return v >= 1e5 ? (v / 1e5).toFixed(1) + 'L' : v >= 1e3 ? (v / 1e3).toFixed(1) + 'K' : String(Math.round(v)); }
 function syncFP(){
   $('b_fp').className = 'btn' + (showFP ? ' on' : '');
-  $('fpbox').style.display = showFP ? 'block' : 'none'; $('chart').style.display = showFP ? 'none' : '';
-  if (showFP) loadFP(true); else { fpKey = ''; setTimeout(() => { window.dispatchEvent(new Event('resize')); fixRange(); }, 80); }
+  const tbl = showFP && fpmode === 'table';
+  $('fpbox').style.display = showFP ? 'block' : 'none'; $('chart').style.display = tbl ? 'none' : '';
+  $('fpscroll').style.display = tbl ? '' : 'none'; $('fpsnote').style.display = tbl ? '' : 'none';
+  $('fpmode').textContent = fpmode === 'chart' ? 'Table view' : 'Chart view';
+  const on = showFP && fpmode === 'chart';
+  candles.applyOptions(on ? CANDLE_DIM : CANDLE_NORMAL);
+  FPNS.on = on; try { chart.priceScale('right').applyOptions({autoScale: true}); } catch(e){}      // the price axis then fits the candles only, so the rows stay tall enough to read
+  if (showFP){
+    if (fpmode === 'chart'){ try { chart.timeScale().applyOptions({barSpacing: 62}); chart.timeScale().scrollToRealTime(); } catch(e){} if (!fpLoopOn){ fpLoopOn = true; requestAnimationFrame(fpLoop); } }
+    loadFP(true);
+  } else { fpKey = ''; fpSig = ''; fpPaint(true); setTimeout(() => { window.dispatchEvent(new Event('resize')); fixRange(); }, 80); }
+  if (tbl) setTimeout(() => window.dispatchEvent(new Event('resize')), 50);
 }
 function toggleFP(){ showFP = !showFP; ss('fpv', showFP ? '1' : '0'); syncFP(); }
+function fpSwitch(){ fpmode = fpmode === 'chart' ? 'table' : 'chart'; ss('fpm', fpmode); fpKey = ''; fpSig = ''; syncFP(); if (fpmode === 'chart') setTimeout(() => { window.dispatchEvent(new Event('resize')); }, 60); }
 async function loadFP(force){
   if (!showFP || fpBusy) return;
-  const key = sym + '|' + tf; if (!force && key === fpKey) return;
+  const key = sym + '|' + tf + '|' + fpmode; if (!force && key === fpKey) return;
   fpBusy = true;
   try{
-    const j = await (await fetch('/footprint?sym=' + encodeURIComponent(sym) + '&tf=' + tf + '&_=' + Date.now())).json();
-    if (key !== sym + '|' + tf) return;
-    fpKey = key; drawFP(j);
+    const j = await (await fetch('/footprint?sym=' + encodeURIComponent(sym) + '&tf=' + tf + '&n=' + (fpmode === 'chart' ? 150 : 14) + '&_=' + Date.now())).json();
+    if (key !== sym + '|' + tf + '|' + fpmode) return;
+    fpKey = key; lastFP = j; fpSig = ''; drawFP(j); fpPaint(true);
   } catch(e){ $('fpstat').textContent = 'could not load footprint'; } finally { fpBusy = false; }
 }
 function drawFP(j){
   const st = $('fpstat'), sc = $('fpscroll');
   if (j.error){ st.textContent = j.error; sc.innerHTML = ''; return; }
-  const cs = j.candles; let mx = 1, prices = new Set();
-  cs.forEach(c => c.rows.forEach(r => { mx = Math.max(mx, r[1] + r[2]); prices.add(r[0]); }));
-  const pl = Array.from(prices).sort((a, b) => b - a);
-  const dec = j.step < 1 ? 1 : 0;
-  let h = '<table class="fpt"><tr><th class="fpp"></th>' + cs.map(c => '<th class="' + (c.c >= c.o ? 'up' : 'dn') + '">' + c.t + '</th>').join('') + '</tr>';
+  const cs = j.candles;
+  const cum = cs.slice(-14).reduce((a, c) => a + c.delta, 0);
+  st.textContent = nm(sym) + ' ' + j.tf + ' | row = ' + j.step + ' pts | cumulative delta (last 14) ' + (cum >= 0 ? '+' : '-') + fmtV(Math.abs(cum))
+    + (j.equal ? ' | no volume data: equal weights' : j.proxy ? ' | volume guide: ' + j.proxy : '') + (j.market === 'OPEN' ? '' : ' | market closed')
+    + (fpmode === 'chart' ? ' | pinch = zoom' : '');
+  if (fpmode !== 'table'){ sc.innerHTML = ''; return; }
+  const t14 = cs.slice(-14); let mx = 1, prices = new Set();
+  t14.forEach(c => c.rows.forEach(r => { mx = Math.max(mx, r[1] + r[2]); prices.add(r[0]); }));
+  const pl = Array.from(prices).sort((a, b) => b - a), dec = j.step < 1 ? 1 : 0;
+  let h = '<table class="fpt"><tr><th class="fpp"></th>' + t14.map(c => '<th class="' + (c.c >= c.o ? 'up' : 'dn') + '">' + c.t + '</th>').join('') + '</tr>';
   pl.forEach(p => {
     h += '<tr><th class="fpp">' + p.toFixed(dec) + '</th>';
-    cs.forEach(c => {
+    t14.forEach(c => {
       const r = c.rows.find(x => x[0] === p);
       if (!r){ h += '<td></td>'; return; }
       const b = r[1], s = r[2], a = (0.06 + 0.5 * (b + s) / mx).toFixed(2), imb = b >= 3 * s && b > 0 ? 'ib' : s >= 3 * b && s > 0 ? 'is' : '';
@@ -3709,12 +3729,67 @@ function drawFP(j){
     });
     h += '</tr>';
   });
-  h += '<tr><th class="fpp">Delta</th>' + cs.map(c => '<td class="' + (c.delta >= 0 ? 'up' : 'dn') + '"><b>' + (c.delta >= 0 ? '+' : '-') + fmtV(Math.abs(c.delta)) + '</b></td>').join('') + '</tr>';
-  h += '<tr><th class="fpp">Vol</th>' + cs.map(c => '<td>' + fmtV(c.vol) + '</td>').join('') + '</tr></table>';
+  h += '<tr><th class="fpp">Delta</th>' + t14.map(c => '<td class="' + (c.delta >= 0 ? 'up' : 'dn') + '"><b>' + (c.delta >= 0 ? '+' : '-') + fmtV(Math.abs(c.delta)) + '</b></td>').join('') + '</tr>';
+  h += '<tr><th class="fpp">Vol</th>' + t14.map(c => '<td>' + fmtV(c.vol) + '</td>').join('') + '</tr></table>';
   sc.innerHTML = h; sc.scrollLeft = sc.scrollWidth;
-  const cum = cs.reduce((a, c) => a + c.delta, 0);
-  st.textContent = nm(sym) + ' ' + j.tf + ' | row = ' + j.step + ' pts | ' + cs.length + ' candles | cumulative delta ' + (cum >= 0 ? '+' : '-') + fmtV(Math.abs(cum))
-    + (j.equal ? ' | no volume data: equal weights' : j.proxy ? ' | volume guide: ' + j.proxy : '') + (j.market === 'OPEN' ? '' : ' | market closed');
+}
+function fpLoop(){
+  if (!(showFP && fpmode === 'chart')){ fpLoopOn = false; return; }
+  try { fpPaint(false); } catch(e){}
+  requestAnimationFrame(fpLoop);
+}
+function fpPaint(force){
+  if (!fpCv){ fpCv = document.createElement('canvas'); fpCv.id = 'fpcv'; fpCv.style.cssText = 'position:absolute;left:0;top:0;pointer-events:none;z-index:5'; chartBox.appendChild(fpCv); }
+  const cv = fpCv, w = chartBox.clientWidth, h = chartBox.clientHeight;
+  if (!(showFP && fpmode === 'chart' && lastFP && !lastFP.error && w > 60 && h > 60)){ cv.style.display = 'none'; fpSig = ''; return; }
+  cv.style.display = 'block';
+  const ts = chart.timeScale(), cs = lastFP.candles, step = lastFP.step, ref = cs[cs.length - 1].c;
+  const bs = (ts.options && ts.options().barSpacing) || 8;
+  const y0 = candles.priceToCoordinate(ref), y1 = candles.priceToCoordinate(ref + step), lr = ts.getVisibleLogicalRange();
+  const sig = [w, h, bs, y0, y1, lr ? lr.from.toFixed(2) + lr.to.toFixed(2) : '', cs.length, cs[cs.length - 1].c, cs[cs.length - 1].vol, dark].join('|');
+  if (!force && sig === fpSig) return;
+  fpSig = sig;
+  const dpr = window.devicePixelRatio || 1;
+  if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)){ cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); cv.style.width = w + 'px'; cv.style.height = h + 'px'; }
+  const ctx = cv.getContext('2d'); ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, w, h);
+  let pw = 56, th = 26; try { pw = chart.priceScale('right').width() || 56; } catch(e){} try { th = ts.height ? ts.height() : 26; } catch(e){}
+  ctx.save(); ctx.beginPath(); ctx.rect(0, 0, w - pw, h - th); ctx.clip();
+  const rowH0 = (y0 == null || y1 == null) ? 0 : Math.abs(y1 - y0);
+  const f = rowH0 > 0 ? Math.max(1, Math.ceil(11 / rowH0)) : 1, st2 = step * f, rowH = rowH0 * f;     // zoomed out: several price rows are merged into one so the numbers stay readable
+  const aggr = c => { const m = {}; c.rows.forEach(r => { const k = Math.floor(r[0] / st2 + 1e-9); const a = m[k] || (m[k] = [k * st2, 0, 0]); a[1] += r[1]; a[2] += r[2]; }); let pk = null; const arr = Object.keys(m).map(k => m[k]); arr.forEach(a => { if (!pk || a[1] + a[2] > pk[1] + pk[2]) pk = a; }); return [arr, pk ? pk[0] : null]; };
+  const txt = dark ? '#e6e6e6' : '#222';
+  if (bs < 40){
+    ctx.font = '11px sans-serif'; ctx.fillStyle = 'rgba(56,126,209,0.92)'; ctx.fillRect(6, 6, 262, 20); ctx.fillStyle = '#fff'; ctx.textAlign = 'left';
+    ctx.fillText('Pinch to zoom in (sideways) to see the numbers', 12, 20);
+  }
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  let mx = 1;
+  const AG = new Map();
+  cs.forEach(c => { const x = ts.timeToCoordinate(c.ts); if (x != null && x > -80 && x < w){ const g = aggr(c); AG.set(c, g); g[0].forEach(r => { mx = Math.max(mx, r[1] + r[2]); }); } });
+  const fs = Math.max(6, Math.min(11, rowH * 0.74)), cw = bs * 0.95;
+  cs.forEach(c => {
+    const x = ts.timeToCoordinate(c.ts); if (x == null || x < -80 || x > w + 80) return;
+    const g = AG.get(c);
+    if (g && bs >= 40 && rowH > 0){
+      ctx.font = fs + 'px sans-serif';
+      g[0].forEach(r => {
+        const yc = candles.priceToCoordinate(r[0] + st2 / 2); if (yc == null || yc < -20 || yc > h + 20) return;
+        const b = r[1], s = r[2], a = 0.08 + 0.42 * (b + s) / mx, imb = b >= 3 * s && b > 0 ? 1 : s >= 3 * b && s > 0 ? -1 : 0;
+        ctx.fillStyle = 'rgba(56,126,209,' + a.toFixed(2) + ')'; ctx.fillRect(x - cw / 2, yc - rowH / 2 + 0.5, cw - 1, rowH - 1);
+        if (g[1] === r[0]){ ctx.strokeStyle = '#e0a800'; ctx.lineWidth = 1.5; ctx.strokeRect(x - cw / 2 + 0.5, yc - rowH / 2 + 1, cw - 2, rowH - 2); }
+        ctx.fillStyle = imb > 0 ? '#1b9e55' : imb < 0 ? '#d9372f' : txt; ctx.font = (imb ? 'bold ' : '') + fs + 'px sans-serif';
+        const tx = fmtV(s) + ' x ' + fmtV(b), tw = ctx.measureText(tx).width;
+        if (tw > cw - 3){ ctx.font = (imb ? 'bold ' : '') + Math.max(5.5, fs * (cw - 3) / tw).toFixed(1) + 'px sans-serif'; }       // long numbers: shrink to fit the cell
+        ctx.fillText(tx, x, yc + 0.5);
+      });
+    }
+    if (bs >= 14){
+      const yl = candles.priceToCoordinate(c.l); if (yl == null) return;
+      ctx.font = 'bold ' + Math.max(8, Math.min(11, bs * 0.2)) + 'px sans-serif'; ctx.fillStyle = c.delta >= 0 ? '#1b9e55' : '#d9372f';
+      ctx.fillText((c.delta >= 0 ? '+' : '-') + fmtV(Math.abs(c.delta)), x, yl + 12);
+    }
+  });
+  ctx.restore();
 }
 if (showFP) syncFP();
 setInterval(() => { if (showFP && view === 'chart') loadFP(false); }, 700);
@@ -4103,7 +4178,7 @@ function applyLast(L, ws){
   $('st').innerHTML = 'Supertrend: <b class="' + (L.st === 'GREEN' ? 'up' : 'dn') + '">' + L.st + '</b>';
   $('ema').textContent = 'EMA20: ' + L.ema.toFixed(2);
   $('mkt').innerHTML = 'Market <b class="' + (L.market === 'OPEN' ? 'up' : '') + '">' + L.market + '</b>';
-  $('upd').textContent = '| updated ' + L.time + (L.lag != null ? ' | price is ' + L.lag + ' s old at Yahoo' + (L.rt != null ? ' (reply ' + L.rt + ' ms)' : '') : ' (Yahoo data, may be delayed)') + (dispErr ? ' | display problem: ' + dispErr : '') + ' | build fp2';
+  $('upd').textContent = '| updated ' + L.time + (L.lag != null ? ' | price is ' + L.lag + ' s old at Yahoo' + (L.rt != null ? ' (reply ' + L.rt + ' ms)' : '') : ' (Yahoo data, may be delayed)') + (dispErr ? ' | display problem: ' + dispErr : '') + ' | build fp3';
   document.title = nm(ws) + ' ' + fmt(L.price);
 }
 async function tickLive(){
@@ -5079,7 +5154,7 @@ def fp_build(bars, vols, sec, n, equal):
         bs = cand[k]
         buy, sell = sum(x[0] for x in rows.values()), sum(x[1] for x in rows.values())
         ist0 = k[0] * 86400 + 33300 + k[1] * sec
-        out.append(dict(t=dt.datetime.fromtimestamp(ist0, dt.timezone.utc).strftime("%d %H:%M"), o=round(bs[0][0], 2), h=round(max(x[1] for x in bs), 2),
+        out.append(dict(ts=ist0, t=dt.datetime.fromtimestamp(ist0, dt.timezone.utc).strftime("%d %H:%M"), o=round(bs[0][0], 2), h=round(max(x[1] for x in bs), 2),
                         l=round(min(x[2] for x in bs), 2), c=round(bs[-1][3], 2), delta=round(buy - sell), vol=round(buy + sell), poc=round(poc * step, 2),
                         rows=[[round(r * step, 2), round(x[0]), round(x[1])] for r, x in sorted(rows.items(), reverse=True)]))
     return {"candles": out, "step": step}
@@ -5091,7 +5166,7 @@ def fp_view(q):
     if tf not in ("1m", "5m", "15m", "30m", "1h"):
         return {"error": "Footprint works on 1m, 5m, 15m, 30m and 1h. Pick one of these time frames."}
     try:
-        n = max(4, min(int(q.get("n", [14])[0]), 40))
+        n = max(4, min(int(q.get("n", [14])[0]), 150))
     except ValueError:
         n = 14
     try:

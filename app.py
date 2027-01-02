@@ -2703,7 +2703,7 @@ html,body{margin:0;height:100%;background:var(--bg);color:var(--tx);font-family:
 .nw{padding:10px 0;border-bottom:1px solid var(--bd);font-size:13px;line-height:1.45}
 .nw a{color:var(--st);text-decoration:none;font-weight:400}
 .nw small{color:var(--mu)}
-.fpt{border-collapse:collapse;font-size:10px;white-space:nowrap}.fpt th,.fpt td{padding:2px 5px;text-align:center;border:1px solid var(--bd)}.fpt td i{color:var(--mu);font-style:normal;margin:0 2px}.fpt th.fpp{position:sticky;left:0;background:var(--bg);z-index:2;font-weight:500}.fpt td.ib{color:#2e9e5b;font-weight:700}.fpt td.is{color:#d9534f;font-weight:700}.fpt td.fpoc{outline:2px solid #e0a800;outline-offset:-2px}.fpt td.fpc{text-decoration:underline}#fpscroll{overflow:auto;max-height:62vh;padding:0 6px}
+.fpt{border-collapse:collapse;font-size:10px;white-space:nowrap}.fpt th,.fpt td{padding:2px 5px;text-align:center;border:1px solid var(--bd)}.fpt td i{color:var(--mu);font-style:normal;margin:0 2px}.fpt th.fpp{position:sticky;left:0;background:var(--bg);z-index:2;font-weight:500}.fpt td.ib span.up,.fpt td.is span.dn{font-weight:700}.fpt td span.up{color:#1b9e55}.fpt td span.dn{color:#d9372f}.fpt td.fpoc{outline:2px solid #e0a800;outline-offset:-2px}.fpt td.fpc{text-decoration:underline}#fpscroll{overflow:auto;max-height:62vh;padding:0 6px}
 .evday{padding:10px 0 2px;font-size:12px;color:var(--mu);text-transform:uppercase;letter-spacing:.4px;border-bottom:1px solid var(--bd)}
 .nw.ev b{font-weight:500}
 .nw.past{opacity:.55}
@@ -2875,7 +2875,7 @@ h3{margin:0 0 10px;font-size:14px;font-weight:500;color:var(--st)}
     <div id="osbox" class="mu" style="font-size:12.5px;padding:2px 14px 0"></div>
     <div id="chart"></div>
     <div id="fpbox" style="display:none"><div style="padding:4px 12px 0"><button class="btn on" id="fpback" onclick="toggleFP()">Footprint OFF</button> <button class="btn" id="fpmode" onclick="fpSwitch()">Table view</button></div><div id="fpstat" class="mu" style="font-size:11px;padding:2px 12px"></div><div id="fpscroll"></div>
-      <div class="how" id="fpsnote" style="margin:6px 12px"><p><b>Footprint (modelled):</b> each column is one candle; each row is a price level showing <b>sell x buy</b> volume. <span class="up">Green</span> / <span class="dn">red</span> bold = one side is 3x the other (imbalance), gold box = busiest price (POC), underline = close. <b>Delta</b> = buy - sell. <b>Important:</b> free data has no tick or bid/ask data, so this is an <b>estimate</b>: each 1-minute bar's volume is spread over its range and split by where it closed. For Nifty / Bank Nifty the ETF volume (NIFTYBEES / BANKBEES) shows when volume came. Real footprint needs a broker's tick feed. Works on 1m to 1h.</p></div></div>
+      <div class="how" id="fpsnote" style="margin:6px 12px"><p><b>Footprint (modelled):</b> each column is one candle; each row is a price level showing <b>sell x buy</b> volume. <span class="up"><span class="dn">Red</span> = sell, <span class="up">green</span> = buy; bold = that side is 3x the other (imbalance), gold box = busiest price (POC), underline = close. <b>Delta</b> = buy - sell. <b>Important:</b> free data has no tick or bid/ask data, so this is an <b>estimate</b>: each 1-minute bar's volume is spread over its range and split by where it closed. For Nifty / Bank Nifty the ETF volume (NIFTYBEES / BANKBEES) shows when volume came. Real footprint needs a broker's tick feed. Works on 1m to 1h.</p></div></div>
     <div id="foot"><button class="bhide" id="fhide" onclick="toggleFoot()">Hide</button><span id="fbody"><span id="sum"></span> <span id="upd"></span></span></div>
   </section>
   <section class="view" id="v_sigs"><div class="pad">
@@ -3725,7 +3725,7 @@ function drawFP(j){
       if (!r){ h += '<td></td>'; return; }
       const b = r[1], s = r[2], a = (0.06 + 0.5 * (b + s) / mx).toFixed(2), imb = b >= 3 * s && b > 0 ? 'ib' : s >= 3 * b && s > 0 ? 'is' : '';
       const cl = Math.floor(c.c / j.step + 1e-9) * j.step === p ? ' fpc' : '';
-      h += '<td class="' + imb + (c.poc === p ? ' fpoc' : '') + cl + '" style="background:rgba(56,126,209,' + a + ')">' + fmtV(s) + '<i>x</i>' + fmtV(b) + '</td>';
+      h += '<td class="' + imb + (c.poc === p ? ' fpoc' : '') + cl + '" style="background:rgba(56,126,209,' + a + ')"><span class="dn">' + fmtV(s) + '</span><i>x</i><span class="up">' + fmtV(b) + '</span></td>';
     });
     h += '</tr>';
   });
@@ -3777,10 +3777,13 @@ function fpPaint(force){
         const b = r[1], s = r[2], a = 0.08 + 0.42 * (b + s) / mx, imb = b >= 3 * s && b > 0 ? 1 : s >= 3 * b && s > 0 ? -1 : 0;
         ctx.fillStyle = 'rgba(56,126,209,' + a.toFixed(2) + ')'; ctx.fillRect(x - cw / 2, yc - rowH / 2 + 0.5, cw - 1, rowH - 1);
         if (g[1] === r[0]){ ctx.strokeStyle = '#e0a800'; ctx.lineWidth = 1.5; ctx.strokeRect(x - cw / 2 + 0.5, yc - rowH / 2 + 1, cw - 2, rowH - 2); }
-        ctx.fillStyle = imb > 0 ? '#1b9e55' : imb < 0 ? '#d9372f' : txt; ctx.font = (imb ? 'bold ' : '') + fs + 'px sans-serif';
-        const tx = fmtV(s) + ' x ' + fmtV(b), tw = ctx.measureText(tx).width;
-        if (tw > cw - 3){ ctx.font = (imb ? 'bold ' : '') + Math.max(5.5, fs * (cw - 3) / tw).toFixed(1) + 'px sans-serif'; }       // long numbers: shrink to fit the cell
-        ctx.fillText(tx, x, yc + 0.5);
+        const fsz = (() => { ctx.font = fs + 'px sans-serif'; const w0 = ctx.measureText(fmtV(s) + ' x ' + fmtV(b)).width + 2; return w0 > cw - 3 ? Math.max(5.5, fs * (cw - 3) / w0) : fs; })();
+        const fn = bold => (bold ? 'bold ' : '') + fsz.toFixed(1) + 'px sans-serif';
+        const ts_ = fmtV(s), tb_ = fmtV(b); ctx.font = fn(imb < 0); const w1 = ctx.measureText(ts_).width; ctx.font = fn(false); const wx = ctx.measureText(' x ').width; ctx.font = fn(imb > 0); const w2 = ctx.measureText(tb_).width;
+        let px = x - (w1 + wx + w2) / 2; ctx.textAlign = 'left';
+        ctx.font = fn(imb < 0); ctx.fillStyle = '#d9372f'; ctx.fillText(ts_, px, yc + 0.5); px += w1;              // sell = red
+        ctx.font = fn(false); ctx.fillStyle = txt; ctx.fillText(' x ', px, yc + 0.5); px += wx;
+        ctx.font = fn(imb > 0); ctx.fillStyle = '#1b9e55'; ctx.fillText(tb_, px, yc + 0.5); ctx.textAlign = 'center';     // buy = green
       });
     }
     if (bs >= 14){
@@ -4178,7 +4181,7 @@ function applyLast(L, ws){
   $('st').innerHTML = 'Supertrend: <b class="' + (L.st === 'GREEN' ? 'up' : 'dn') + '">' + L.st + '</b>';
   $('ema').textContent = 'EMA20: ' + L.ema.toFixed(2);
   $('mkt').innerHTML = 'Market <b class="' + (L.market === 'OPEN' ? 'up' : '') + '">' + L.market + '</b>';
-  $('upd').textContent = '| updated ' + L.time + (L.lag != null ? ' | price is ' + L.lag + ' s old at Yahoo' + (L.rt != null ? ' (reply ' + L.rt + ' ms)' : '') : ' (Yahoo data, may be delayed)') + (dispErr ? ' | display problem: ' + dispErr : '') + ' | build fp3';
+  $('upd').textContent = '| updated ' + L.time + (L.lag != null ? ' | price is ' + L.lag + ' s old at Yahoo' + (L.rt != null ? ' (reply ' + L.rt + ' ms)' : '') : ' (Yahoo data, may be delayed)') + (dispErr ? ' | display problem: ' + dispErr : '') + ' | build fp4';
   document.title = nm(ws) + ' ' + fmt(L.price);
 }
 async function tickLive(){

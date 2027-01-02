@@ -3678,6 +3678,7 @@ async function loadPlan1(ptf, elid, f){
 let showFP = ls('fpv', '0') === '1', fpmode = ls('fpm', 'chart') === 'table' ? 'table' : 'chart', fpKey = '', fpBusy = false, lastFP = null, fpSig = '', fpCv = null, fpLoopOn = false;
 const CANDLE_NORMAL = {upColor: '#4caf50', downColor: '#df514c', wickUpColor: '#4caf50', wickDownColor: '#df514c'};
 const CANDLE_DIM = {upColor: 'rgba(76,175,80,0.22)', downColor: 'rgba(223,81,76,0.22)', wickUpColor: 'rgba(76,175,80,0.7)', wickDownColor: 'rgba(223,81,76,0.7)'};
+function fpChartOn(){ try { return showFP && fpmode === 'chart'; } catch(e){ return false; } }
 function fmtV(v){ return v >= 1e5 ? (v / 1e5).toFixed(1) + 'L' : v >= 1e3 ? (v / 1e3).toFixed(1) + 'K' : String(Math.round(v)); }
 function syncFP(){
   $('b_fp').className = 'btn' + (showFP ? ' on' : '');
@@ -3686,7 +3687,7 @@ function syncFP(){
   $('fpscroll').style.display = tbl ? '' : 'none'; $('fpsnote').style.display = tbl ? '' : 'none';
   $('fpmode').textContent = fpmode === 'chart' ? 'Table view' : 'Chart view';
   const on = showFP && fpmode === 'chart';
-  candles.applyOptions(on ? CANDLE_DIM : CANDLE_NORMAL);
+  candles.applyOptions(on ? CANDLE_DIM : CANDLE_NORMAL); candles.setMarkers(on ? [] : lastMarkers);
   stLine.applyOptions({visible: !on}); ema.applyOptions({visible: !on});                                        // footprint chart: no Supertrend / EMA lines
   FPNS.on = on; try { chart.priceScale('right').applyOptions({autoScale: true}); } catch(e){}      // the price axis then fits the candles only, so the rows stay tall enough to read
   if (showFP){
@@ -4194,7 +4195,7 @@ function applyLast(L, ws){
   $('st').innerHTML = 'Supertrend: <b class="' + (L.st === 'GREEN' ? 'up' : 'dn') + '">' + L.st + '</b>';
   $('ema').textContent = 'EMA20: ' + L.ema.toFixed(2);
   $('mkt').innerHTML = 'Market <b class="' + (L.market === 'OPEN' ? 'up' : '') + '">' + L.market + '</b>';
-  $('upd').textContent = '| updated ' + L.time + (L.lag != null ? ' | price is ' + L.lag + ' s old at Yahoo' + (L.rt != null ? ' (reply ' + L.rt + ' ms)' : '') : ' (Yahoo data, may be delayed)') + (dispErr ? ' | display problem: ' + dispErr : '') + ' | build fp6';
+  $('upd').textContent = '| updated ' + L.time + (L.lag != null ? ' | price is ' + L.lag + ' s old at Yahoo' + (L.rt != null ? ' (reply ' + L.rt + ' ms)' : '') : ' (Yahoo data, may be delayed)') + (dispErr ? ' | display problem: ' + dispErr : '') + ' | build fp7';
   document.title = nm(ws) + ' ' + fmt(L.price);
 }
 async function tickLive(){
@@ -4361,7 +4362,7 @@ function renderData(j, want, ws){
     push(candles, j.candles, base); push(stLine, stMerge(j.st_up, j.st_dn), base); push(ema, j.ema, base);
     lastT = Math.max(lastT, j.candles[j.candles.length - 1].time);
   }
-  candles.setMarkers(j.markers); lastMarkers = j.markers || []; fpSig = '';
+  lastMarkers = j.markers || []; candles.setMarkers(fpChartOn() ? [] : lastMarkers); fpSig = '';      // footprint chart draws its own BUY / SELL labels (no double markers)
   drawStructure(j.structure);
   drawLiquidity(j.liquidity);
   drawSR(j.sr);

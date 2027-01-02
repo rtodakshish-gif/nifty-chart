@@ -3687,6 +3687,7 @@ function syncFP(){
   $('fpmode').textContent = fpmode === 'chart' ? 'Table view' : 'Chart view';
   const on = showFP && fpmode === 'chart';
   candles.applyOptions(on ? CANDLE_DIM : CANDLE_NORMAL);
+  stLine.applyOptions({visible: !on}); ema.applyOptions({visible: !on});                                        // footprint chart: no Supertrend / EMA lines
   FPNS.on = on; try { chart.priceScale('right').applyOptions({autoScale: true}); } catch(e){}      // the price axis then fits the candles only, so the rows stay tall enough to read
   if (showFP){
     if (fpmode === 'chart'){ try { chart.timeScale().applyOptions({barSpacing: 62}); chart.timeScale().scrollToRealTime(); } catch(e){} if (!fpLoopOn){ fpLoopOn = true; requestAnimationFrame(fpLoop); } }
@@ -4193,7 +4194,7 @@ function applyLast(L, ws){
   $('st').innerHTML = 'Supertrend: <b class="' + (L.st === 'GREEN' ? 'up' : 'dn') + '">' + L.st + '</b>';
   $('ema').textContent = 'EMA20: ' + L.ema.toFixed(2);
   $('mkt').innerHTML = 'Market <b class="' + (L.market === 'OPEN' ? 'up' : '') + '">' + L.market + '</b>';
-  $('upd').textContent = '| updated ' + L.time + (L.lag != null ? ' | price is ' + L.lag + ' s old at Yahoo' + (L.rt != null ? ' (reply ' + L.rt + ' ms)' : '') : ' (Yahoo data, may be delayed)') + (dispErr ? ' | display problem: ' + dispErr : '') + ' | build fp5';
+  $('upd').textContent = '| updated ' + L.time + (L.lag != null ? ' | price is ' + L.lag + ' s old at Yahoo' + (L.rt != null ? ' (reply ' + L.rt + ' ms)' : '') : ' (Yahoo data, may be delayed)') + (dispErr ? ' | display problem: ' + dispErr : '') + ' | build fp6';
   document.title = nm(ws) + ' ' + fmt(L.price);
 }
 async function tickLive(){
